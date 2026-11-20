@@ -896,7 +896,7 @@ static uint32_t R5_PackNormalTangent(const Vector& normal, const Vector4D& tange
 
     float angle = atan2f(DotProduct(tanVec, b), DotProduct(tanVec, a));
     if (angle < 0.0f)
-        angle += 2.0f * M_PI * 2.0f; // += 2*pi (360 degrees)
+        angle += 2.0f * M_PI; // += 2*pi (360 degrees)
     angle /= 0.00614192151f;
 
     bool sign      = (normal[idx1] < 0.0f);
