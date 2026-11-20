@@ -1293,7 +1293,10 @@ static bool R5_BuildVGData(r5_VGBuilder& b,
 
                             if (newMesh.flags & VG_VERTEX_HAS_WEIGHT_BONES)
                             {
-                                const r5_WeightSet_t weights = R5_GetWeightSet(pVVD, vvdIdx, sidecarWeights);
+                                // vvdIdx indexes this LOD's fixup-filtered list; weights are
+                                // stored per raw VVD vertex, so look them up by that index.
+                                const int rawVertexIndex = (int)(pVVDVert - pVVD->GetVertexData(0));
+                                const r5_WeightSet_t weights = R5_GetWeightSet(pVVD, rawVertexIndex, sidecarWeights);
                                 if (b.usesExtendedWeights)
                                 {
                                     const size_t meshExtraWeightIndex = b.extraWeights.size() -

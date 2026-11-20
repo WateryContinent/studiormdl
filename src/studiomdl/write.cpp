@@ -5030,11 +5030,13 @@ bool Clamp_VVD_LODS( const char *fileName, int rootLOD, bool bExtraData )
 	// the same vertex order after a non-zero root LOD is selected.
 	Q_StripExtension( fileName, weightFileName, sizeof( weightFileName ) );
 	strcat( weightFileName, ".r5weights" );
+	int weightFileLength = 0;
 	if ( FileExists( weightFileName ) &&
-		LoadFile( weightFileName, (void **)&pWeightHeader ) >= (int)sizeof( *pWeightHeader ) &&
+		( weightFileLength = LoadFile( weightFileName, (void **)&pWeightHeader ) ) >= (int)sizeof( *pWeightHeader ) &&
 		pWeightHeader->magic == R5_WEIGHT_SIDECAR_MAGIC &&
 		pWeightHeader->version == R5_WEIGHT_SIDECAR_VERSION &&
-		pWeightHeader->vertexCount == (uint32)pTempVvdHdr->numLODVertexes[0] )
+		pWeightHeader->vertexCount == (uint32)pTempVvdHdr->numLODVertexes[0] &&
+		weightFileLength >= (int)( sizeof( *pWeightHeader ) + pWeightHeader->vertexCount * sizeof( r5_weight_sidecar_record_t ) ) )
 	{
 		const int newVertexCount = pTempVvdHdr->numLODVertexes[rootLOD];
 		pWeightRecords = (r5_weight_sidecar_record_t *)( pWeightHeader + 1 );
