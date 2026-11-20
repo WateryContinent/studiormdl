@@ -1202,6 +1202,11 @@ static bool R5_BuildVGData(r5_VGBuilder& b,
     for (int lodIdx = 0; lodIdx < pVTX->numLODs; lodIdx++)
     {
         R5_GetVerticesForLOD(pVVD, lodIdx, lodVerts, lodTangents);
+        if (lodVerts.empty())
+        {
+            printf("  [VG] ERROR: VVD has no vertices for LOD %d, skipping VG generation\n", lodIdx);
+            return false;
+        }
 
         r5_vg_LODHeader_t newLOD{};
         newLOD.meshOffset = (uint16_t)b.meshes.size();
@@ -1276,8 +1281,8 @@ static bool R5_BuildVGData(r5_VGBuilder& b,
 
                             if (vvdIdx >= (int)lodVerts.size())
                             {
-                                printf("  [VG] WARNING: vvdIdx %d out of range (max %d), clamping\n",
-                                    vvdIdx, (int)lodVerts.size() - 1);
+                                printf("  [VG] WARNING: vvdIdx %d out of range (max %d) in LOD %d mesh %d, clamping\n",
+                                    vvdIdx, (int)lodVerts.size() - 1, lodIdx, meshIdx);
                                 vvdIdx = (int)lodVerts.size() - 1;
                             }
 
@@ -1331,7 +1336,15 @@ static bool R5_BuildVGData(r5_VGBuilder& b,
                             b.vertices.push_back(hwVert);
                         }
 
-                        // Process indices with per-stripgroup base offset
+                        // Process indices with per-stripgroup base offset.
+                        // One strip per mesh means 16-bit indices span the whole mesh.
+                        if (meshVertBase + pVtxSG->numVerts > 0x10000)
+                        {
+                            printf("  [VG] ERROR: mesh %d in LOD %d has more than 65536 vertices, "
+                                "which a 16-bit index buffer cannot address; split the mesh\n",
+                                meshIdx, lodIdx);
+                            return false;
+                        }
                         int indicesStart = (int)b.indices.size();
                         b.indices.resize(b.indices.size() + pVtxSG->numIndices);
                         const uint16_t* srcIdx = reinterpret_cast<const uint16_t*>(
