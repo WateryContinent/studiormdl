@@ -317,7 +317,7 @@ void ParseMDL_v49(char* buffer, temp::rig_t& rig, std::string output_dir, std::s
 							v49AnimRle = PTR_FROM_IDX(p2::mstudio_rle_anim_t, animDesc, animDesc->animindex + anim_block_offset);
 						}
 
-						if (v49AnimRle->bone > pMdlHdr->numbones) {
+						if (v49AnimRle->bone >= pMdlHdr->numbones) {
 							break;
 						}
 
@@ -722,13 +722,16 @@ void ParseMDL_v53(char* buffer, temp::rig_t& rig, std::string output_dir, std::s
 		}
 		seq.numuniqueblends = static_cast<uint32_t>(blends_index_map.size());
 
-		for (int blend_idx = 0; blend_idx < seqDesc->numblends; blend_idx++) {
+		// seq.blends holds indices into the unique list, so emit one anim per unique blend.
+		for (int blend_idx = 0; blend_idx < seq.numuniqueblends; blend_idx++) {
 			if (seqDesc->flags & 0x20) {
 				continue;
 			}
 
-			//animdesc 
-			int16_t anim_idx = studio_blends[blend_idx];
+			//animdesc
+			int anim_idx = blends_index_map[blend_idx];
+			if (anim_idx < 0 || anim_idx >= pMdlHdr->numlocalanim)
+				throw std::runtime_error("Sequence references an animation outside this MDL.");
 
 			temp::animdesc_t anim;
 			auto* animDesc = &pStudioAnimDesc[anim_idx];
@@ -766,7 +769,7 @@ void ParseMDL_v53(char* buffer, temp::rig_t& rig, std::string output_dir, std::s
 							v53AnimRle = reinterpret_cast<r2::mstudio_rle_anim_t*>((char*)animDesc + pStudioAnimDesc[anim_idx].animindex + anim_block_offset);
 						}
 
-						if (v53AnimRle->bone > pMdlHdr->numbones) {
+						if (v53AnimRle->bone >= pMdlHdr->numbones) {
 							break;
 						}
 
