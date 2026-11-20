@@ -33,6 +33,7 @@ struct Tokenizer
         fp = fopen(p, "r");
         if (!fp) return false;
         strncpy(path, p, sizeof(path)-1);
+        path[sizeof(path)-1] = '\0';
         line = 1;
         buf[0] = '\0';
         cur = buf;
@@ -101,7 +102,12 @@ struct Tokenizer
                 ++cur;
                 int i = 0;
                 while (*cur && *cur != '"' && *cur != '\n')
-                    tok[i++] = *cur++;
+                {
+                    // Lines can be longer than tok; drop the excess rather than overflow.
+                    if (i < (int)sizeof(tok) - 1)
+                        tok[i++] = *cur;
+                    ++cur;
+                }
                 tok[i] = '\0';
                 if (*cur == '"') ++cur;
                 return true;
@@ -110,7 +116,11 @@ struct Tokenizer
             // bare token (no spaces, no {})
             int i = 0;
             while (*cur && !isspace((unsigned char)*cur) && *cur != '{' && *cur != '}')
-                tok[i++] = *cur++;
+            {
+                if (i < (int)sizeof(tok) - 1)
+                    tok[i++] = *cur;
+                ++cur;
+            }
             if (i > 0)
             {
                 tok[i] = '\0';
