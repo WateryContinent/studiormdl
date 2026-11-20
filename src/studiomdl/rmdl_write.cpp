@@ -47,6 +47,11 @@ extern char   g_outname[MAX_PATH]; // e.g. "weapons\smr\w_smr.mdl"
 // rrig/rseq output is placed relative to this directory.
 extern char gamedir[1024];
 
+// studiomdl.cpp - prints the error and aborts the compile.
+void MdlError(const char* pMsg, ...);
+
+static void R5_RequireSpace(size_t bytes, const char* section);
+
 //=============================================================================
 // RMDL v54 (Apex Legends) Struct Definitions
 // These use r5_ prefix to avoid collisions with studiomdl's existing types.
@@ -752,6 +757,14 @@ static void R5_AddToStringTable(char* base, int* ptr, const char* string)
 
 static char* R5_WriteStringTable(char* pData)
 {
+    size_t tableBytes = 0;
+    for (const auto& it : s_stringTable)
+    {
+        if (it.dupindex == -1)
+            tableBytes += it.string.size() + 1;
+    }
+    R5_RequireSpace(tableBytes, "string table");
+
     for (auto& it : s_stringTable)
     {
         if (it.dupindex == -1)
@@ -773,6 +786,23 @@ static char* R5_WriteStringTable(char* pData)
         }
     }
     return pData;
+}
+
+//=============================================================================
+// Output buffer bounds
+// Every section writes straight into the fixed RMDL_FILEBUF_SIZE buffer, so
+// check a section's worst-case size before writing it. The slack covers the
+// alignment padding written after a section.
+//=============================================================================
+static void R5_RequireSpace(size_t bytes, const char* section)
+{
+    const size_t slack = 64;
+    const size_t used  = (size_t)(s_pData - s_pBase);
+    if (bytes > RMDL_FILEBUF_SIZE || used + slack > RMDL_FILEBUF_SIZE - bytes)
+    {
+        MdlError("RMDL output buffer too small writing %s (%zu bytes used, %zu more needed, %d max)\n",
+            section, used, bytes, RMDL_FILEBUF_SIZE);
+    }
 }
 
 //=============================================================================
@@ -1483,6 +1513,9 @@ static void R5_ConvertBones(const studiohdr_t* pOld)
     std::vector<r5_mstudiojigglebone_t> jiggleBones;
     std::map<uint8_t, uint8_t> linearProcBones;
 
+    // bones + worst-case jiggle data + proc bone tables
+    R5_RequireSpace((size_t)numBones * (sizeof(r5_mstudiobone_t) + sizeof(r5_mstudiojigglebone_t) + 2) + 8, "bones");
+
     char* boneBase = s_pData;
     s_pHdr->boneindex = (int)(s_pData - s_pBase);
 
@@ -1602,6 +1635,7 @@ static void R5_ConvertAttachments(const studiohdr_t* pOld)
     if (num <= 0) return;
 
     printf("  [RMDL] Converting %d attachments...\n", num);
+    R5_RequireSpace((size_t)num * sizeof(r5_mstudioattachment_t), "attachments");
     s_pHdr->localattachmentindex = (int)(s_pData - s_pBase);
 
     for (int i = 0; i < num; i++)
@@ -1626,6 +1660,11 @@ static void R5_ConvertHitboxes(const studiohdr_t* pOld)
 {
     int numSets = pOld->numhitboxsets;
     printf("  [RMDL] Converting %d hitbox sets...\n", numSets);
+
+    size_t hitboxBytes = (size_t)(std::max)(numSets, 0) * sizeof(r5_mstudiohitboxset_t);
+    for (int i = 0; i < numSets; i++)
+        hitboxBytes += (size_t)pOld->pHitboxSet(i)->numhitboxes * sizeof(r5_mstudiobbox_t);
+    R5_RequireSpace(hitboxBytes, "hitboxes");
 
     s_pHdr->hitboxsetindex = (int)(s_pData - s_pBase);
 
@@ -1674,6 +1713,7 @@ static void R5_ConvertHitboxes(const studiohdr_t* pOld)
 static void R5_ConvertBoneByName(const studiohdr_t* pOld)
 {
     int numBones = pOld->numbones;
+    R5_RequireSpace((size_t)numBones, "bone name table");
     s_pHdr->bonetablebynameindex = (int)(s_pData - s_pBase);
 
     const byte* pOldTable = (const byte*)((const char*)pOld + pOld->bonetablebynameindex);
@@ -1685,6 +1725,9 @@ static void R5_ConvertBoneByName(const studiohdr_t* pOld)
 
 static void R5_WriteDefaultSequence()
 {
+    R5_RequireSpace(sizeof(r5_mstudioseqdesc_t) + (size_t)s_pHdr->numbones * sizeof(float) +
+        sizeof(int) + sizeof(r5_mstudioanimdesc_t), "default sequence");
+
     r5_mstudioseqdesc_t* pSeq = reinterpret_cast<r5_mstudioseqdesc_t*>(s_pData);
     memset(pSeq, 0, sizeof(r5_mstudioseqdesc_t));
 
@@ -1753,6 +1796,16 @@ static void R5_ConvertBodyParts(const studiohdr_t* pOld)
 {
     int numBP = pOld->numbodyparts;
     printf("  [RMDL] Converting %d bodyparts...\n", numBP);
+
+    size_t bodyPartBytes = (size_t)(std::max)(numBP, 0) * sizeof(r5_mstudiobodyparts_t);
+    for (int i = 0; i < numBP; i++)
+    {
+        const mstudiobodyparts_t* pBP = pOld->pBodypart(i);
+        bodyPartBytes += (size_t)pBP->nummodels * sizeof(r5_mstudiomodel_t);
+        for (int j = 0; j < pBP->nummodels; j++)
+            bodyPartBytes += (size_t)pBP->pModel(j)->nummeshes * sizeof(r5_mstudiomesh_t);
+    }
+    R5_RequireSpace(bodyPartBytes, "bodyparts");
 
     s_pHdr->bodypartindex = (int)(s_pData - s_pBase);
 
@@ -1838,6 +1891,7 @@ static void R5_ConvertPoseParams(const studiohdr_t* pOld)
     int num = pOld->numlocalposeparameters;
     if (num <= 0) return;
 
+    R5_RequireSpace((size_t)num * sizeof(r5_mstudioposeparamdesc_t), "pose parameters");
     s_pHdr->localposeparamindex  = (int)(s_pData - s_pBase);
     s_pHdr->numlocalposeparameters = num;
 
@@ -1938,6 +1992,8 @@ static void R5_ConvertTextures(const studiohdr_t* pOld)
                modelDir.c_str(), bestCdPath.c_str());
     }
 
+    // textures + material type bytes + cdtexture entry
+    R5_RequireSpace((size_t)(std::max)(numTex, 0) * (sizeof(r5_mstudiotexture_t) + 1) + sizeof(int) + 8, "textures");
     s_pHdr->textureindex = (int)(s_pData - s_pBase);
 
     // Cache for -cdpick: maps bare texture name â†’ user-chosen cdmaterials prefix.
@@ -2054,6 +2110,7 @@ static void R5_ConvertSkins(const studiohdr_t* pOld)
     s_pHdr->numskinfamilies = numFam;
 
     int skinSize = sizeof(short) * numRef * numFam;
+    R5_RequireSpace((size_t)skinSize + sizeof(int) * (size_t)numFam + 4, "skins");
     const char* pOldSkin = (const char*)pOld + pOld->skinindex;
     memcpy(s_pData, pOldSkin, skinSize);
     s_pData += skinSize;
@@ -2077,6 +2134,7 @@ static void R5_WriteKeyValues()
     int kvLen = (int)strlen(kv) + 1;
     int kvPadded = (kvLen + 1) & ~1; // align to 2
 
+    R5_RequireSpace((size_t)kvPadded, "keyvalues");
     s_pHdr->keyvalueindex = (int)(s_pData - s_pBase);
     s_pHdr->keyvaluesize  = kvPadded;
 
@@ -2092,6 +2150,7 @@ static void R5_ConvertSrcBoneTransforms(const studiohdr_t* pOld)
     if (num <= 0) return;
 
     printf("  [RMDL] Converting %d src bone transforms...\n", num);
+    R5_RequireSpace((size_t)num * sizeof(r5_mstudiosrcbonetransform_t), "src bone transforms");
 
     s_pHdr->numsrcbonetransform    = num;
     s_pHdr->srcbonetransformindex = (int)(s_pData - s_pBase);
@@ -2126,6 +2185,14 @@ static void R5_ConvertLinearBones(const studiohdr_t* pOld)
     if (!pOldLB) return;
 
     printf("  [RMDL] Converting linear bones...\n");
+
+    {
+        const int adjust   = (int)sizeof(mstudiolinearbone_t) - (int)sizeof(r5_mstudiolinearbone_t);
+        const int dataSize = pOldLB->posetoboneindex + pOldLB->numbones * (int)sizeof(matrix3x4_t) - adjust;
+        if (dataSize < 0)
+            MdlError("Invalid linear bone data in compiled MDL\n");
+        R5_RequireSpace(sizeof(r5_mstudiolinearbone_t) + (size_t)dataSize, "linear bones");
+    }
 
     s_pHdr->linearboneindex = (int)(s_pData - s_pBase);
 
@@ -2357,6 +2424,35 @@ static void R5_WriteRuiSection(const RuiFile& ruiFile, const studiohdr_t* pOldHd
     }
 
     const int numMeshes = (int)ruiFile.meshes.size();
+
+    // The on-disk mesh header stores counts as int16, and the whole section
+    // goes into the fixed output buffer: validate before writing anything.
+    size_t ruiBytes = (size_t)numMeshes * 8;
+    for (const RuiMesh& mesh : ruiFile.meshes)
+    {
+        if (mesh.boneNames.size() > INT16_MAX || mesh.vertices.size() > INT16_MAX || mesh.faces.size() > INT16_MAX)
+        {
+            printf("  [RUI] WARNING: mesh '%s' has too many bones/verts/faces (max %d each), skipping RUI section\n",
+                mesh.name.c_str(), INT16_MAX);
+            return;
+        }
+        bool warnedVertex = false;
+        for (const RuiFace& face : mesh.faces)
+        {
+            for (int k = 0; k < 3 && !warnedVertex; k++)
+            {
+                if (face.vertid[k] < 0 || face.vertid[k] >= (int)mesh.vertices.size())
+                {
+                    printf("  [RUI] WARNING: mesh '%s' face references vertex %d but the mesh has %d\n",
+                        mesh.name.c_str(), face.vertid[k], (int)mesh.vertices.size());
+                    warnedVertex = true;
+                }
+            }
+        }
+        ruiBytes += 28 + mesh.name.size() + 1 + 15 + 2 * mesh.boneNames.size() +
+            8 * mesh.faces.size() + 16 * mesh.vertices.size() + 32 * mesh.faces.size();
+    }
+    R5_RequireSpace(ruiBytes, "RUI meshes");
 
     // Record where the ruiheader[] array starts in the output buffer.
     s_pHdr->uiPanelCount  = numMeshes;
@@ -2761,6 +2857,7 @@ void WriteRMDLFiles(const studiohdr_t* pInMemMDL, const char* mdlFilePath)
         if (!bvhBlob.empty())
         {
             // Align to 64 bytes (collision data uses aligned SIMD loads)
+            R5_RequireSpace(bvhBlob.size() + 64, "BVH collision");
             R5_AlignData(s_pData, 64);
 
             int bvhOffset = (int)(s_pData - s_pBase);
