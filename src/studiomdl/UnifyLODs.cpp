@@ -416,8 +416,9 @@ bool CompareBoneWeightsFuzzy( const s_boneweight_t &b1, const s_boneweight_t &b2
 	// This is a list of which bones that exist in b1 also exist in b2.
 	// Use the index to figure out where in the array for b2 that the corresponding bone in b1 is.
 	int nMatchingBones = 0;
-	int pBoneIndexMap1[MAX_NUM_BONES_PER_VERT]; 
-	int pBoneIndexMap2[MAX_NUM_BONES_PER_VERT]; 
+	// s_boneweight_t can hold MAXSTUDIOBONEWEIGHTS influences, not just the 3 a VVD stores
+	int pBoneIndexMap1[MAXSTUDIOBONEWEIGHTS]; 
+	int pBoneIndexMap2[MAXSTUDIOBONEWEIGHTS]; 
 
 	int i;
 	for ( i = 0; i < b2.numbones; ++i )
@@ -958,7 +959,7 @@ static bool AreBoneWeightsEqual( const s_boneweight_t &b1, const s_boneweight_t 
 	// This is a list of which bones that exist in b1 also exist in b2.
 	// Use the index to figure out where in the array for b2 that the corresponding bone in b1 is.
 	int nMatchingBones = 0;
-	int pBoneIndexMap[MAX_NUM_BONES_PER_VERT]; 
+	int pBoneIndexMap[MAXSTUDIOBONEWEIGHTS]; 
 
 	int i;
 	for ( i = 0; i < b1.numbones; ++i )
@@ -1237,7 +1238,7 @@ static void SetProcessedWithDictionary( s_model_t* pSrcModel, CVertexDictionary 
 		s_lodvertexinfo_t &dstVertex = pLodData->vertex[i];
 
 		dstVertex.boneweight = srcVertex.m_BoneWeight;
-		Assert( dstVertex.boneweight.numbones <= 4 );
+		Assert( dstVertex.boneweight.numbones <= MAXSTUDIOBONEWEIGHTS );
 		dstVertex.position	= srcVertex.m_Position;
 		dstVertex.normal	= srcVertex.m_Normal;
 		dstVertex.tangentS	= srcVertex.m_TangentS;
