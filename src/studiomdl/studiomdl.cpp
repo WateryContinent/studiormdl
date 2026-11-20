@@ -1334,6 +1334,37 @@ void Cmd_Illumposition( void )
 
 
 //-----------------------------------------------------------------------------
+// Output files are written under gamedir; never let a QC path escape it.
+//-----------------------------------------------------------------------------
+static void ValidateOutputRelativePath( const char *pCommand, const char *pPath )
+{
+	if ( strchr( pPath, ':' ) )
+	{
+		MdlError( "%s \"%s\" must be a relative path\n", pCommand, pPath );
+	}
+
+	for ( const char *p = pPath; *p; ++p )
+	{
+		if ( (unsigned char)*p < 32 || strchr( "\"<>|?*", *p ) )
+		{
+			MdlError( "%s \"%s\" contains a character that is not allowed in file names\n", pCommand, pPath );
+		}
+	}
+
+	for ( const char *p = pPath; *p; )
+	{
+		const char *pEnd = p;
+		while ( *pEnd && *pEnd != '/' && *pEnd != '\\' )
+			++pEnd;
+		if ( pEnd - p == 2 && p[0] == '.' && p[1] == '.' )
+		{
+			MdlError( "%s \"%s\" may not contain \"..\" path components\n", pCommand, pPath );
+		}
+		p = *pEnd ? pEnd + 1 : pEnd;
+	}
+}
+
+//-----------------------------------------------------------------------------
 // Process Cmd_Modelname
 //-----------------------------------------------------------------------------
 void ProcessModelName( const char *pModelName )
@@ -1354,6 +1385,8 @@ void ProcessModelName( const char *pModelName )
 			Q_strlen( pTmpBuf ) + 4,
 			( sizeof( g_outname ) / sizeof( g_outname ) ) - 1 );
 	}
+
+	ValidateOutputRelativePath( "$modelname", pModelName );
 
 	g_bHasModelName = true;
 	Q_strncpy( g_outname, pModelName, sizeof( g_outname ) );
@@ -1387,6 +1420,7 @@ void Cmd_InternalName( void )
 void Cmd_Phyname (void)
 {
 	GetToken (false);
+	ValidateOutputRelativePath( "$phyname", token );
 	CollisionModel_SetName( token );
 }
 

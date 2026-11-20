@@ -16,6 +16,24 @@
 extern bool _enable_verbose;
 extern bool _enable_no_entry;
 
+// Output names come from the QC ($modelname / $sequence) and are joined onto
+// output_dir, so they must stay relative and must not walk out of it.
+static bool IsSafeRelativeOutputPath(const std::string& path)
+{
+    if (path.empty() || path[0] == '\\' || path[0] == '/' || path.find(':') != std::string::npos)
+        return false;
+
+    size_t start = 0;
+    while (start <= path.size()) {
+        size_t end = path.find_first_of("\\/", start);
+        if (end == std::string::npos) end = path.size();
+        if (path.compare(start, end - start, "..") == 0 && end - start == 2)
+            return false;
+        start = end + 1;
+    }
+    return true;
+}
+
 void R5_ConvertMDLAnimations(const char* mdl_path,
                               const char* game_root,
                               const char* rrig_override,
@@ -91,6 +109,17 @@ void R5_ConvertMDLAnimations(const char* mdl_path,
     } catch (const std::exception& e) {
         printf("[animconv] ERROR while parsing MDL: %s\n", e.what());
         return;
+    }
+
+    if (!IsSafeRelativeOutputPath(rig.name)) {
+        printf("[animconv] ERROR: rig path '%s' escapes the output directory\n", rig.name.c_str());
+        return;
+    }
+    for (const auto& seq : rig.sequences) {
+        if (!IsSafeRelativeOutputPath(seq.name)) {
+            printf("[animconv] ERROR: sequence path '%s' escapes the output directory\n", seq.name.c_str());
+            return;
+        }
     }
 
     // ------------------------------------------------------------------
