@@ -16,6 +16,7 @@
 
 
 #include <io.h>
+#include <direct.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -3402,17 +3403,25 @@ void EnsureFileDirectoryExists( const char *pFilename )
 	Q_strncpy( dirName, pFilename, sizeof( dirName ) );
 	Q_FixSlashes( dirName );
 	char *pLastSlash = strrchr( dirName, CORRECT_PATH_SEPARATOR );
-	if ( pLastSlash )
-	{
-		*pLastSlash = 0;
+	if ( !pLastSlash )
+		return;
 
-		if ( _access( dirName, 0 ) != 0 )
-		{
-			char cmdLine[512];
-			Q_snprintf( cmdLine, sizeof( cmdLine ), "md \"%s\"", dirName );
-			system( cmdLine );
-		}
+	*pLastSlash = 0;
+	if ( _access( dirName, 0 ) == 0 )
+		return;
+
+	// Create each path component directly. This path comes from QC input
+	// ($modelname etc.), so it must never be handed to a shell.
+	for ( char *p = dirName; *p; ++p )
+	{
+		if ( *p != CORRECT_PATH_SEPARATOR || p == dirName || p[-1] == ':' || p[-1] == CORRECT_PATH_SEPARATOR )
+			continue;
+
+		*p = 0;
+		_mkdir( dirName );
+		*p = CORRECT_PATH_SEPARATOR;
 	}
+	_mkdir( dirName );
 }
 
 

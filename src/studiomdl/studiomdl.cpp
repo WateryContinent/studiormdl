@@ -12599,11 +12599,8 @@ bool WriteFileToDisk( const char *pFileName, const char *pPath, CUtlBuffer &buf 
 	// return g_pFullFileSystem->WriteFile( pFileName, pPath, buf );
 
 	// Ensure the output directory exists before attempting to write.
-	char szDir[MAX_PATH];
-	Q_strncpy( szDir, pFileName, sizeof(szDir) );
-	Q_StripFilename( szDir );
-	if ( szDir[0] )
-		EnsureFileDirectoryExists( szDir );
+	// EnsureFileDirectoryExists strips the filename itself.
+	EnsureFileDirectoryExists( pFileName );
 
 	FILE *f = fopen( pFileName, "wb" );
 	if ( !f )
