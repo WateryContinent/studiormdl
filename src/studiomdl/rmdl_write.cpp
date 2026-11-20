@@ -2995,22 +2995,43 @@ void WriteRMDLFiles(const studiohdr_t* pInMemMDL, const char* mdlFilePath)
             {
                 fseek(phyIn, 0, SEEK_END);
                 long phyFileSize = ftell(phyIn);
+                if (phyFileSize < 0) phyFileSize = 0;
                 fseek(phyIn, 0, SEEK_SET);
-                char* phyBuf = new char[phyFileSize];
-                fread(phyBuf, 1, phyFileSize, phyIn);
+                char* phyBuf = new char[phyFileSize > 0 ? phyFileSize : 1];
+                phyFileSize = (long)fread(phyBuf, 1, phyFileSize, phyIn);
                 fclose(phyIn);
                 remove(phySrc.c_str());
 
                 // --- Parse Source phyheader_t (16-byte) ---
-                int srcHdrSize    = *reinterpret_cast<int*>(phyBuf + 0);
-                int srcSolidCount = *reinterpret_cast<int*>(phyBuf + 8);
+                // Validate every size against the file before using it.
+                int srcHdrSize    = 0;
+                int srcSolidCount = 0;
+                if (phyFileSize >= 16)
+                {
+                    srcHdrSize    = *reinterpret_cast<int*>(phyBuf + 0);
+                    srcSolidCount = *reinterpret_cast<int*>(phyBuf + 8);
+                }
+                if (srcHdrSize < 16 || srcHdrSize > phyFileSize || srcSolidCount < 0)
+                {
+                    printf("  [PHY] WARNING: invalid .phy header in '%s', skipping collision\n", phySrc.c_str());
+                    srcHdrSize    = (int)phyFileSize;
+                    srcSolidCount = 0;
+                }
 
-                // Walk solids to find key-value text boundary.
+                // Walk solids to find their ranges and the key-value text boundary.
+                struct SolidRange { long offset; int size; };
+                std::vector<SolidRange> solidRanges;
                 long cursor = srcHdrSize;
                 for (int i = 0; i < srcSolidCount; i++)
                 {
                     if (cursor + 4 > phyFileSize) break;
                     int solidSize = *reinterpret_cast<int*>(phyBuf + cursor);
+                    if (solidSize < 0 || solidSize > phyFileSize - (cursor + 4))
+                    {
+                        printf("  [PHY] WARNING: solid %d has an invalid size, ignoring the rest\n", i);
+                        break;
+                    }
+                    solidRanges.push_back({ cursor + 4, solidSize });
                     cursor += 4 + solidSize;
                 }
                 long kvStart = cursor;
@@ -3040,13 +3061,10 @@ void WriteRMDLFiles(const studiohdr_t* pInMemMDL, const char* mdlFilePath)
                 };
                 std::vector<SolidData> solids;
 
-                long solidCursor = srcHdrSize;
-                for (int si = 0; si < srcSolidCount; si++)
+                for (int si = 0; si < (int)solidRanges.size(); si++)
                 {
-                    if (solidCursor + 4 > phyFileSize) break;
-                    int solidSize = *reinterpret_cast<int*>(phyBuf + solidCursor);
-                    char* solidBuf = phyBuf + solidCursor + 4;
-                    solidCursor += 4 + solidSize;
+                    int solidSize = solidRanges[si].size;
+                    char* solidBuf = phyBuf + solidRanges[si].offset;
 
                     CPhysCollide* pCollide = physcollision->UnserializeCollide(
                         solidBuf, solidSize, si);
@@ -3062,10 +3080,13 @@ void WriteRMDLFiles(const studiohdr_t* pInMemMDL, const char* mdlFilePath)
                         pCollide, vec3_origin, vec3_angle);
 
                     // Extract convex pieces.
-                    const int kMaxConvexes = 256;
-                    CPhysConvex* convexArray[kMaxConvexes];
+                    const int kMaxConvexes = 4096;
+                    std::vector<CPhysConvex*> convexArray(kMaxConvexes);
                     int numConvex = physcollision->GetConvexesUsedInCollideable(
-                        pCollide, convexArray, kMaxConvexes);
+                        pCollide, convexArray.data(), kMaxConvexes);
+                    if (numConvex >= kMaxConvexes)
+                        printf("  [PHY] WARNING: solid %d has %d+ convex pieces, extra pieces are dropped\n",
+                               si, kMaxConvexes);
 
                     for (int ci = 0; ci < numConvex; ci++)
                     {
@@ -3075,6 +3096,23 @@ void WriteRMDLFiles(const studiohdr_t* pInMemMDL, const char* mdlFilePath)
                             printf("  [PHY] WARNING: PolyhedronFromConvex returned "
                                    "null/empty for solid %d convex %d\n", si, ci);
                             if (poly) poly->Release();
+                            continue;
+                        }
+
+                        // The Apex blob stores vertex and face indices as bytes with
+                        // 0xFF as the padding / "no face" marker, and each face record
+                        // holds at most 32 vertex indices. Anything larger cannot be
+                        // represented, so skip it rather than write corrupt indices.
+                        int maxFaceVerts = 0;
+                        for (int fi = 0; fi < poly->iPolygonCount; fi++)
+                            maxFaceVerts = (std::max)(maxFaceVerts, (int)poly->pPolygons[fi].iIndexCount);
+                        if (poly->iVertexCount > 255 || poly->iPolygonCount > 255 || maxFaceVerts > 32)
+                        {
+                            printf("  [PHY] WARNING: solid %d convex %d is too complex for the Apex format "
+                                   "(%d verts, %d faces, %d verts on one face; max 255/255/32), skipping it. "
+                                   "Simplify or split the collision mesh.\n",
+                                   si, ci, poly->iVertexCount, poly->iPolygonCount, maxFaceVerts);
+                            poly->Release();
                             continue;
                         }
 
@@ -3317,7 +3355,12 @@ void WriteRMDLFiles(const studiohdr_t* pInMemMDL, const char* mdlFilePath)
                 ivpsHdr.checkSum        = savedChecksum;
                 ivpsHdr.keyValuesOffset = 20 + totalBlobSize;
 
-                FILE* phyOut = fopen(phyDst.c_str(), "wb");
+                if (solids.empty())
+                {
+                    printf("  [PHY] WARNING: no usable collision solids, not writing '%s'\n",
+                           phyDst.c_str());
+                }
+                FILE* phyOut = solids.empty() ? nullptr : fopen(phyDst.c_str(), "wb");
                 if (phyOut)
                 {
                     fwrite(&ivpsHdr, sizeof(IVPSHeader), 1, phyOut);
@@ -3350,7 +3393,7 @@ void WriteRMDLFiles(const studiohdr_t* pInMemMDL, const char* mdlFilePath)
                            phyDst.c_str(), (int)solids.size(), totalConvex,
                            totalBlobSize);
                 }
-                else
+                else if (!solids.empty())
                 {
                     printf("  [PHY] WARNING: could not write '%s' (error %lu)\n",
                            phyDst.c_str(), GetLastError());
