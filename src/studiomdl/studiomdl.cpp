@@ -940,6 +940,22 @@ static void Cmd_NullMaterial()
 	AddNullMaterial( token );
 }
 
+static void Cmd_RenameNullMaterial()
+{
+	if ( !GetToken( false ) || !token[0] )
+	{
+		TokenError( "$renamenullmaterial requires a source and destination material name\n" );
+		return;
+	}
+	const CUtlString source( token );
+	if ( !GetToken( false ) || !token[0] )
+	{
+		TokenError( "$renamenullmaterial requires a destination material name\n" );
+		return;
+	}
+	AddRenameNullMaterial( source.String(), token );
+}
+
 void Cmd_RenameMaterial( void )
 {
 	char from[256];
@@ -11489,6 +11505,7 @@ MDLCommand_t g_Commands[] =
 	{ "$obsolete",		Cmd_Obsolete, MC_CURRENT_VERSION },
 	{ "$renamematerial", Cmd_RenameMaterial, MC_CURRENT_VERSION },
 	{ "$nullmaterial", Cmd_NullMaterial, MC_CURRENT_VERSION },
+	{ "$renamenullmaterial", Cmd_RenameNullMaterial, MC_CURRENT_VERSION },
 	{ "$overridematerial", Cmd_OverrideMaterial, MC_CURRENT_VERSION },
 	{ "$fakevta",		Cmd_FakeVTA, MC_CURRENT_VERSION },
 	{ "$noforcedfade",	Cmd_NoForcedFade, MC_CURRENT_VERSION },

@@ -68,6 +68,17 @@ path to pick a single variant when several directories share the same name.
 Matching ignores case and slash direction and accepts an optional `.vmt` suffix.
 Names are matched after `$renamematerial` and `$cdmaterials` are applied.
 
+Use `$renamenullmaterial` to write a different material name and clear its GUID
+in the same step:
+
+```qc
+$renamenullmaterial "pistol_reticle_dot_green" "models/weapons/attachments/pistol_reticle_dot_green"
+```
+
+The first argument uses the same matching rules as `$nullmaterial`. The second
+is the final material name written to the RMDL. Use the extensionless path
+expected by the game. A full-path rename takes precedence over a basename rename.
+
 ### Dumping RUI Meshes
 Using the `rmdl_dump_rui.py` on a existing RMDL with an RUI mesh on it, like the ptpov_97 or ptpov_vinson, you can get the .rui out of it
 ```

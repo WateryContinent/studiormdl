@@ -717,7 +717,12 @@ static bool s_bCdPick       = false; // set by -cdpick flag â€” interactive
 static std::string s_overrideRrigPath;  // set by -rp
 static std::string s_overrideRseqPath;  // set by -sp
 static std::string s_ruiMeshFilePath;   // set by $ruimeshfile QC command
-static std::map<std::string, bool> s_nullMaterials;
+struct NullMaterialRule
+{
+    std::string replacement;
+    bool matched = false;
+};
+static std::map<std::string, NullMaterialRule> s_nullMaterials;
 
 static std::string R5_MaterialMatchName(std::string name)
 {
@@ -730,7 +735,14 @@ static std::string R5_MaterialMatchName(std::string name)
 
 void AddNullMaterial(const char* name)
 {
-    s_nullMaterials.emplace(R5_MaterialMatchName(name), false);
+    s_nullMaterials.emplace(R5_MaterialMatchName(name), NullMaterialRule{});
+}
+
+void AddRenameNullMaterial(const char* name, const char* replacement)
+{
+    auto& rule = s_nullMaterials[R5_MaterialMatchName(name)];
+    rule.replacement = replacement;
+    std::replace(rule.replacement.begin(), rule.replacement.end(), '\\', '/');
 }
 
 void SetRuiMeshFile(const char* path)
@@ -2091,24 +2103,28 @@ static void R5_ConvertTextures(const studiohdr_t* pOld)
             fullName = texName;
         }
 
-        R5_AddToStringTable((char*)pNewTex, &pNewTex->sznameindex, fullName.c_str());
-
         bool nullMaterial = false;
         if (!s_nullMaterials.empty())
         {
             // Match the final material path after QC renames and prefix selection.
             const std::string name = R5_MaterialMatchName(fullName);
             const auto fullMatch = s_nullMaterials.find(name);
-            if (fullMatch != s_nullMaterials.end())
-                nullMaterial = fullMatch->second = true;
             const auto slash = name.find_last_of('/');
-            if (slash != std::string::npos)
+            const auto bareMatch = slash == std::string::npos
+                ? s_nullMaterials.end() : s_nullMaterials.find(name.substr(slash + 1));
+            if (fullMatch != s_nullMaterials.end())
+                nullMaterial = fullMatch->second.matched = true;
+            if (bareMatch != s_nullMaterials.end())
+                nullMaterial = bareMatch->second.matched = true;
+            const auto rename = fullMatch != s_nullMaterials.end() && !fullMatch->second.replacement.empty()
+                ? fullMatch : bareMatch;
+            if (rename != s_nullMaterials.end() && !rename->second.replacement.empty())
             {
-                const auto bareMatch = s_nullMaterials.find(name.substr(slash + 1));
-                if (bareMatch != s_nullMaterials.end())
-                    nullMaterial = bareMatch->second = true;
+                fullName = rename->second.replacement;
             }
         }
+
+        R5_AddToStringTable((char*)pNewTex, &pNewTex->sznameindex, fullName.c_str());
 
         if (s_bZeroGuids || nullMaterial)
         {
@@ -2128,8 +2144,9 @@ static void R5_ConvertTextures(const studiohdr_t* pOld)
 
     for (const auto& entry : s_nullMaterials)
     {
-        if (!entry.second)
-            printf("  [RMDL] WARNING: $nullmaterial '%s' did not match a material\n", entry.first.c_str());
+        if (!entry.second.matched)
+            printf("  [RMDL] WARNING: %s '%s' did not match a material\n",
+                entry.second.replacement.empty() ? "$nullmaterial" : "$renamenullmaterial", entry.first.c_str());
     }
     s_nullMaterials.clear();
 

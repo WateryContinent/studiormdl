@@ -23,3 +23,4 @@ void SetRuiMeshFile(const char* path);
 
 // Zero matching material GUIDs in the RMDL texture table.
 void AddNullMaterial(const char* name);
+void AddRenameNullMaterial(const char* name, const char* replacement);
