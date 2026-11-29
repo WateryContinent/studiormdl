@@ -930,6 +930,16 @@ void Cmd_OverrideMaterial( void )
 	}
 }
 
+static void Cmd_NullMaterial()
+{
+	if ( !GetToken( false ) || !token[0] )
+	{
+		TokenError( "$nullmaterial requires a material name\n" );
+		return;
+	}
+	AddNullMaterial( token );
+}
+
 void Cmd_RenameMaterial( void )
 {
 	char from[256];
@@ -11478,6 +11488,7 @@ MDLCommand_t g_Commands[] =
 	{ "$keyvalues",		Cmd_KeyValues, MC_CURRENT_VERSION },
 	{ "$obsolete",		Cmd_Obsolete, MC_CURRENT_VERSION },
 	{ "$renamematerial", Cmd_RenameMaterial, MC_CURRENT_VERSION },
+	{ "$nullmaterial", Cmd_NullMaterial, MC_CURRENT_VERSION },
 	{ "$overridematerial", Cmd_OverrideMaterial, MC_CURRENT_VERSION },
 	{ "$fakevta",		Cmd_FakeVTA, MC_CURRENT_VERSION },
 	{ "$noforcedfade",	Cmd_NoForcedFade, MC_CURRENT_VERSION },

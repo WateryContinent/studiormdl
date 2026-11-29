@@ -20,3 +20,6 @@ void WriteRMDLFiles(const studiohdr_t* pInMemMDL, const char* mdlFilePath);
 // Called by the $ruimeshfile QC command handler in studiomdl.cpp.
 // Pass nullptr or "" to clear.
 void SetRuiMeshFile(const char* path);
+
+// Zero matching material GUIDs in the RMDL texture table.
+void AddNullMaterial(const char* name);

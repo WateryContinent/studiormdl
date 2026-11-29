@@ -14,6 +14,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <cctype>
 #include <algorithm>
 
 // Use studiomdl's own headers for the MDL v49 and VTX structures
@@ -716,6 +717,21 @@ static bool s_bCdPick       = false; // set by -cdpick flag â€” interactive
 static std::string s_overrideRrigPath;  // set by -rp
 static std::string s_overrideRseqPath;  // set by -sp
 static std::string s_ruiMeshFilePath;   // set by $ruimeshfile QC command
+static std::map<std::string, bool> s_nullMaterials;
+
+static std::string R5_MaterialMatchName(std::string name)
+{
+    for (char& c : name)
+        c = c == '\\' ? '/' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (name.size() > 4 && name.compare(name.size() - 4, 4, ".vmt") == 0)
+        name.resize(name.size() - 4);
+    return name;
+}
+
+void AddNullMaterial(const char* name)
+{
+    s_nullMaterials.emplace(R5_MaterialMatchName(name), false);
+}
 
 void SetRuiMeshFile(const char* path)
 {
@@ -2077,7 +2093,24 @@ static void R5_ConvertTextures(const studiohdr_t* pOld)
 
         R5_AddToStringTable((char*)pNewTex, &pNewTex->sznameindex, fullName.c_str());
 
-        if (s_bZeroGuids)
+        bool nullMaterial = false;
+        if (!s_nullMaterials.empty())
+        {
+            // Match the final material path after QC renames and prefix selection.
+            const std::string name = R5_MaterialMatchName(fullName);
+            const auto fullMatch = s_nullMaterials.find(name);
+            if (fullMatch != s_nullMaterials.end())
+                nullMaterial = fullMatch->second = true;
+            const auto slash = name.find_last_of('/');
+            if (slash != std::string::npos)
+            {
+                const auto bareMatch = s_nullMaterials.find(name.substr(slash + 1));
+                if (bareMatch != s_nullMaterials.end())
+                    nullMaterial = bareMatch->second = true;
+            }
+        }
+
+        if (s_bZeroGuids || nullMaterial)
         {
             pNewTex->textureGuid = 0;
             printf("    [%d] '%s' (zeroed)\n", i, fullName.c_str());
@@ -2092,6 +2125,13 @@ static void R5_ConvertTextures(const studiohdr_t* pOld)
 
         s_pData += sizeof(r5_mstudiotexture_t);
     }
+
+    for (const auto& entry : s_nullMaterials)
+    {
+        if (!entry.second)
+            printf("  [RMDL] WARNING: $nullmaterial '%s' did not match a material\n", entry.first.c_str());
+    }
+    s_nullMaterials.clear();
 
     R5_AlignData(s_pData);
 

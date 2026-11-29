@@ -55,6 +55,19 @@ $renamematerial "mc_mtl_p7_zm_vending_pap_leather" "models\zombies\vending_pap_l
 $renamematerial "mc_mtl_p7_zm_vending_pap_roller" "models\zombies\vending_pap_roller_rgdp" 
 ```
 
+### `$nullmaterial`
+
+```qc
+$nullmaterial "pistol_reticle_dot_green"
+```
+
+Sets the matching RMDL material GUID to zero. The material name, skin indices
+and mesh assignments are preserved. Repeat the command for each material.
+A bare name matches that exact filename in any directory. Use the full material
+path to pick a single variant when several directories share the same name.
+Matching ignores case and slash direction and accepts an optional `.vmt` suffix.
+Names are matched after `$renamematerial` and `$cdmaterials` are applied.
+
 ### Dumping RUI Meshes
 Using the `rmdl_dump_rui.py` on a existing RMDL with an RUI mesh on it, like the ptpov_97 or ptpov_vinson, you can get the .rui out of it
 ```
