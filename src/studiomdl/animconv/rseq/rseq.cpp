@@ -444,7 +444,9 @@ void WriteRSEQ_v7(temp::rig_t& rig, bool bSkipEvents) {
 					v7Events[i].cycle = seq.events[i].cycle;
 					v7Events[i].event = seq.events[i].event;
 					v7Events[i].type = seq.events[i].type;
-					memcpy_s(v7Events[i].options, 256, seq.events[i].options.c_str(), seq.events[i].options.length());
+					const size_t optionLength = std::min(seq.events[i].options.size(), sizeof(v7Events[i].options) - 1);
+					memcpy(v7Events[i].options, seq.events[i].options.data(), optionLength);
+					v7Events[i].options[optionLength] = '\0';
 				}
 			}
 			pData += sizeof(anim::v7::mstudioevent_t) * v7RseqDesc->numevents;

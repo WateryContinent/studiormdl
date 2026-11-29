@@ -2,6 +2,67 @@
 #include "../rseq/rseq.h"
 #include "../rrig/rrig.h"
 
+// Use one path rule for emitted sequences and their layer dependencies.
+static std::string SequencePath(std::string name, std::string overridePath) {
+	std::replace(name.begin(), name.end(), '\\', '/');
+	std::replace(overridePath.begin(), overridePath.end(), '\\', '/');
+	if (!overridePath.empty()) {
+		name = name.substr(name.find_last_of('/') + 1);
+		return overridePath + (overridePath.back() == '/' ? "" : "/") + name + ".rseq";
+	}
+	return name + ".rseq";
+}
+
+static void ParseSourceMovements(const p2::mstudioanimdesc_t* source, temp::animdesc_t& anim) {
+	if (!source->nummovements || !source->movementindex || anim.numframes <= 0) return;
+	const auto* movements = PTR_FROM_IDX(p2::mstudiomovement_t, source, source->movementindex);
+	temp::framemovement_t movement{};
+	movement.movementdata.resize(anim.numframes);
+	int segment = 0;
+	int previousFrame = 0;
+	Vector3 previousPosition{};
+	float previousYaw = 0.f;
+	for (int frame = 0; frame < anim.numframes; ++frame) {
+		// A shared endpoint belongs to the preceding segment, just as it does in
+		// Studio_AnimPosition. Use stored cumulative endpoints after crossing it.
+		while (segment < source->nummovements && movements[segment].endframe < frame) {
+			if (movements[segment].endframe < previousFrame)
+				throw std::runtime_error("Movement segment frames are not ordered.");
+			previousFrame = movements[segment].endframe;
+			previousPosition = movements[segment].position;
+			previousYaw = movements[segment].angle;
+			++segment;
+		}
+		Vector4 sample = { previousPosition.x, previousPosition.y, previousPosition.z, previousYaw };
+		if (segment < source->nummovements) {
+			const auto& part = movements[segment];
+			const int span = part.endframe - previousFrame;
+			if (span < 0) throw std::runtime_error("Movement segment frames are not ordered.");
+			if (span == 0) {
+				// Single-frame/zero-length movement must not divide by zero.
+				sample = { part.position.x, part.position.y, part.position.z, part.angle };
+			}
+			else {
+				const float t = static_cast<float>(frame - previousFrame) / span;
+				// Source stores speeds per segment, not units per second. Sampling
+				// its integral preserves acceleration; FPS is carried independently.
+				const float distance = part.v0 * t + 0.5f * (part.v1 - part.v0) * t * t;
+				sample = { previousPosition.x + distance * part.vector.x,
+					previousPosition.y + distance * part.vector.y,
+					previousPosition.z + distance * part.vector.z,
+					previousYaw * (1.f - t) + part.angle * t };
+			}
+		}
+		movement.movementdata[frame] = sample;
+	}
+	// Movement has independent sections and 16-bit axis offsets. Bound their
+	// size, including the extra interpolation sample, regardless of source layout.
+	movement.sectionframes = std::min(anim.numframes, 0xFE);
+	movement.scale = { 0.003906369f, 0.003906369f, 0.003906369f, 0.003906369f };
+	anim.movement = std::move(movement);
+	anim.flags |= r5::ANIM_FRAMEMOVEMENT;
+}
+
 void ParseMDL_v49(char* buffer, temp::rig_t& rig, std::string output_dir, std::string override_rrig_path, std::string override_rseq_path) {
 	p2::studiohdr_t* pMdlHdr = reinterpret_cast<p2::studiohdr_t*>(buffer);
 	p2::mstudioseqdesc_t* pStudioSeqDesc = reinterpret_cast<p2::mstudioseqdesc_t*>((buffer + pMdlHdr->localseqindex));
@@ -135,21 +196,7 @@ void ParseMDL_v49(char* buffer, temp::rig_t& rig, std::string output_dir, std::s
 		auto* seqDesc = &pStudioSeqDesc[seq_idx];
 		char* pSeqBase = reinterpret_cast<char*>(buffer - seqDesc->baseptr);
 
-		std::string seq_dir, seqdescname;
-		std::string raw_seq_name = STRING_FROM_IDX(pSeqBase, seqDesc->sznameindex);
-		std::replace(raw_seq_name.begin(), raw_seq_name.end(), '\\', '/');
-		std::replace(override_rseq_path.begin(), override_rseq_path.end(), '\\', '/');
-		std::string seq_name = (raw_seq_name.rfind('/') != std::string::npos) ? raw_seq_name.substr(raw_seq_name.rfind('/') + 1, raw_seq_name.size()) + ".rseq" : raw_seq_name + ".rseq";
-
-		// override path
-		if (!override_rseq_path.empty()) {
-			seq_dir = override_rseq_path;
-			seqdescname = override_rseq_path + (override_rseq_path.back() == '/' ? "" : "/") + seq_name;
-		}
-		else {
-			seq_dir = (raw_seq_name.rfind('/') != std::string::npos) ? raw_seq_name.substr(0, raw_seq_name.rfind('/')) + '/' : "";
-			seqdescname = seq_dir + seq_name;
-		}
+		const std::string seqdescname = SequencePath(STRING_FROM_IDX(pSeqBase, seqDesc->sznameindex), override_rseq_path);
 
 		verbose("\n    ->%s\n", seqdescname.c_str());
 
@@ -158,7 +205,7 @@ void ParseMDL_v49(char* buffer, temp::rig_t& rig, std::string output_dir, std::s
 		seq.anims.reserve(24);
 		seq.path = output_dir + "/" + seqdescname;
 		seq.flags = seqDesc->flags & ~0x20;
-		seq.activityname = STRING_FROM_IDX(pSeqBase, seqDesc->szactivitynameindex);
+		seq.activityname = seqDesc->szactivitynameindex ? STRING_FROM_IDX(pSeqBase, seqDesc->szactivitynameindex) : "";
 		seq.activity = seqDesc->activity;
 		seq.actweight = seqDesc->actweight;
 		seq.bbmin = seqDesc->bbmin;
@@ -169,8 +216,8 @@ void ParseMDL_v49(char* buffer, temp::rig_t& rig, std::string output_dir, std::s
 		seq.paramindex[1] = seqDesc->paramindex[1];
 		seq.paramstart[0] = seqDesc->paramstart[0];
 		seq.paramstart[1] = seqDesc->paramstart[1];
-		seq.paramend[0] = seqDesc->paramend[0] ? seqDesc->paramend[0] : 1;
-		seq.paramend[1] = seqDesc->paramend[1] ? seqDesc->paramend[1] : 1;
+		seq.paramend[0] = seqDesc->paramend[0];
+		seq.paramend[1] = seqDesc->paramend[1];
 		seq.paramparent = seqDesc->paramparent;
 		seq.fadeintime = seqDesc->fadeintime;
 		seq.fadeouttime = seqDesc->fadeouttime;
@@ -205,11 +252,12 @@ void ParseMDL_v49(char* buffer, temp::rig_t& rig, std::string output_dir, std::s
 			for (int i = 0; i < seqDesc->numevents; i++) {
 				temp::seqevent_t event{};
 				auto* pEvents = reinterpret_cast<p2::mstudioevent_t*>(pSeqBase + seqDesc->eventindex);
-				event.name = STRING_FROM_IDX(&pEvents[i], pEvents[i].szeventindex);
+				event.name = pEvents[i].szeventindex ? STRING_FROM_IDX(&pEvents[i], pEvents[i].szeventindex) : "";
 				event.cycle = pEvents[i].cycle;
 				event.event = pEvents[i].event;
 				event.type = pEvents[i].type;
-				event.options = std::string(pEvents[i].options);
+				event.options.assign(pEvents[i].options,
+					std::find(pEvents[i].options, pEvents[i].options + sizeof(pEvents[i].options), '\0'));
 				seq.events.push_back(event);
 			}
 		}
@@ -219,13 +267,10 @@ void ParseMDL_v49(char* buffer, temp::rig_t& rig, std::string output_dir, std::s
 			p2::mstudioautolayer_t* v49AutoLayer = reinterpret_cast<p2::mstudioautolayer_t*>(pSeqBase + seqDesc->autolayerindex);
 			for (int i = 0; i < seqDesc->numautolayers; i++) {
 				temp::autolayer_t autolayer{};
-				std::string n = std::string(STRING_FROM_IDX(&pStudioSeqDesc[v49AutoLayer[i].iSequence], pStudioSeqDesc[v49AutoLayer[i].iSequence].sznameindex)) + ".rseq";
-				std::replace(n.begin(), n.end(), '\\', '/');
-				if (!override_rseq_path.empty()) {
-					n = n.substr(n.find_last_of('/') + 1);
-					n = override_rseq_path + (override_rseq_path.back() == '/' ? "" : "/") + n;
-				}
-				std::replace(n.begin(), n.end(), '\\', '/');
+				if (v49AutoLayer[i].iSequence < 0 || v49AutoLayer[i].iSequence >= pMdlHdr->numlocalseq)
+					throw std::runtime_error("Animation layer references a sequence outside this MDL.");
+				const auto* layerSeq = &pStudioSeqDesc[v49AutoLayer[i].iSequence];
+				const std::string n = SequencePath(STRING_FROM_IDX(layerSeq, layerSeq->sznameindex), override_rseq_path);
 				autolayer.guidSequence = StringToGuid(n.c_str());
 				autolayer.iSequence = v49AutoLayer[i].iSequence;
 				autolayer.iPose = v49AutoLayer[i].iPose;
@@ -275,18 +320,16 @@ void ParseMDL_v49(char* buffer, temp::rig_t& rig, std::string output_dir, std::s
 		seq.numuniqueblends = static_cast<uint32_t>(blends_index_map.size());
 
 		for (int blend_idx = 0; blend_idx < seq.numuniqueblends; blend_idx++) {
-			if (seqDesc->flags & 0x20) {
-				continue;
-			}
-
 			//animdesc 
-			int16_t anim_idx = studio_blends[blend_idx];
+			int anim_idx = blends_index_map[blend_idx];
+			if (anim_idx < 0 || anim_idx >= pMdlHdr->numlocalanim)
+				throw std::runtime_error("Sequence references an animation outside this MDL.");
 
 			temp::animdesc_t anim;
 			auto* animDesc = &pStudioAnimDesc[anim_idx];
 			anim.name = STRING_FROM_IDX(animDesc, animDesc->sznameindex);
 			anim.fps = animDesc->fps;
-			anim.flags = (animDesc->flags & 0x20 ? 0x0 : 0x20000) | (animDesc->flags & ~0x20) | (seq.IsAdditive() * r5::ANIM_DELTA);
+			anim.flags = r5::ANIM_VALID | (animDesc->flags & ~0x20) | (seq.IsAdditive() * r5::ANIM_DELTA);
 			anim.numframes = animDesc->numframes;
 			anim.InitData(rig, anim.IsAdditive());
 			verbose("      L-> %s (%d sections)\n", anim.name.c_str(), animDesc->sectionframes > 0 ? (animDesc->numframes / animDesc->sectionframes) + 2 : 1);
@@ -299,7 +342,8 @@ void ParseMDL_v49(char* buffer, temp::rig_t& rig, std::string output_dir, std::s
 			}
 
 			uint32_t sectionbaseframe = 0;
-			for (int section = 0; section < num_sections; section++) {
+			// ALLZEROS means no bone tracks, not no movement/events/layers.
+			for (int section = 0; !(animDesc->flags & 0x20) && section < num_sections; section++) {
 				uint32_t sectionframes = GetSectionLength(*animDesc, section, num_sections);
 
 				for (uint32_t localframe = 0; localframe < sectionframes; localframe++) {
@@ -424,45 +468,7 @@ void ParseMDL_v49(char* buffer, temp::rig_t& rig, std::string output_dir, std::s
 			}
 
 			// movements
-			if (animDesc->nummovements && animDesc->movementindex) {
-				auto* pMovements = PTR_FROM_IDX(p2::mstudiomovement_t, animDesc, animDesc->movementindex);
-				temp::framemovement_t movement{};
-				movement.movementdata.resize(anim.numframes, { 0.f, 0.f, 0.f, 0.f });
-
-				int prevEndFrame = 0;
-				Vector3 prevPos = { 0.f, 0.f, 0.f };
-				float prevYaw = 0.f;
-
-				for (int m = 0; m < animDesc->nummovements; m++) {
-					int curEndFrame = pMovements[m].endframe;
-					Vector3 curPos = pMovements[m].position;
-					float curYaw = pMovements[m].angle;
-
-					int segLength = curEndFrame - prevEndFrame;
-					if (segLength < 1) segLength = 1;
-
-					for (int f = prevEndFrame; f <= curEndFrame && f < anim.numframes; f++) {
-						float t = (float)(f - prevEndFrame) / (float)segLength;
-						movement.movementdata[f][0] = prevPos.x + t * (curPos.x - prevPos.x);
-						movement.movementdata[f][1] = prevPos.y + t * (curPos.y - prevPos.y);
-						movement.movementdata[f][2] = prevPos.z + t * (curPos.z - prevPos.z);
-						movement.movementdata[f][3] = prevYaw + t * (curYaw - prevYaw);
-					}
-
-					prevEndFrame = curEndFrame;
-					prevPos = curPos;
-					prevYaw = curYaw;
-				}
-
-				for (int f = prevEndFrame + 1; f < anim.numframes; f++) {
-					movement.movementdata[f] = { prevPos.x, prevPos.y, prevPos.z, prevYaw };
-				}
-
-				movement.sectionframes = animDesc->sectionframes ? std::max({ animDesc->sectionframes, std::min({ animDesc->numframes, 0xFE }) }) : animDesc->numframes;
-				movement.scale = { 0.003906369f, 0.003906369f, 0.003906369f, 0.003906369f };
-				anim.movement = movement;
-				anim.flags |= r5::ANIM_FRAMEMOVEMENT;
-			}
+			ParseSourceMovements(animDesc, anim);
 
 			seq.anims.push_back(anim);
 		}

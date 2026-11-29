@@ -794,8 +794,15 @@ void WriteAnimData(char*& pData, const std::vector<T>& rawdata, uint32_t startfr
 		else final.push_back(b);
 	}
 
-	for (auto& c : final)
-		WriteCompressedAnim(pData, rawdata, c, axis, scale);
+	for (const auto& c : final) {
+		// The RLE sample count is one byte. Long movement sections (including
+		// constant/raw runs) must not wrap their count and shift later frames.
+		for (uint32_t first = c.startframe; first < c.endframe; ) {
+			const uint32_t last = std::min(first + 255u, c.endframe);
+			WriteCompressedAnim(pData, rawdata, { c.comptype, first, last }, axis, scale);
+			first = last;
+		}
+	}
 }
 template void WriteAnimData<Vector3>(char*&, const std::vector<Vector3>&, const uint32_t, const uint32_t, int, float);
 template void WriteAnimData<Vector4>(char*&, const std::vector<Vector4>&, const uint32_t, const uint32_t, int, float);
