@@ -252,6 +252,7 @@ dir /B &quot;%OUT%&quot;</Command>
     <ClInclude Include="..\utils_common\scriplib.h" />
     <ClInclude Include="studiomdl.h" />
     <ClInclude Include="rmdl_write.h" />
+    <ClInclude Include="compile_buffers.h" />
     <ClInclude Include="rui_parse.h" />
     <ClInclude Include="rmdl_bvh.h" />
     <ClInclude Include="..\public\alignedarray.h" />

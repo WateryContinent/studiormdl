@@ -1,4 +1,4 @@
-//========= Copyright © 1996-2008, Valve Corporation, All rights reserved. ============//
+//========= Copyright Â© 1996-2008, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -21,6 +21,8 @@
 extern bool g_bDumpGLViewFiles;
 
 struct s_bodypart_t;
+
+struct ModelCompileBuffers;
 
 namespace OptimizedModel
 {
@@ -257,7 +259,7 @@ struct FileHeader_t
 
 #pragma pack()
 
-void WriteOptimizedFiles( studiohdr_t *phdr, s_bodypart_t *pSrcBodyParts );
+void BuildIndexBuffers( studiohdr_t *phdr, s_bodypart_t *pSrcBodyParts, ModelCompileBuffers &buffers );
 
 }; // namespace OptimizedModel
 

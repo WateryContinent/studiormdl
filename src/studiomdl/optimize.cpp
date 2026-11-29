@@ -35,6 +35,7 @@
 #include <malloc.h>
 #include <nvtristrip.h>
 #include "FileBuffer.h"
+#include "compile_buffers.h"
 #include "tier1/UtlVector.h"
 #include "materialsystem/IMaterial.h"
 #include "tier1/utllinkedlist.h"
@@ -289,7 +290,7 @@ namespace OptimizedModel
 	public:
 		bool OptimizeFromStudioHdr( studiohdr_t *phdr, s_bodypart_t *pSrcBodyParts, int vertCacheSize, 
 			bool usesFixedFunction, bool bForceSoftwareSkin, bool bHWFlex, int maxBonesPerVert, int maxBonesPerFace, 
-			int maxBonesPerStrip, const char *fileName, const char *glViewFileName );
+			int maxBonesPerStrip, const char *fileName, const char *glViewFileName, CUtlBuffer &indices );
 
 	private:
 		void CleanupEverything();
@@ -379,7 +380,7 @@ namespace OptimizedModel
 		//
 
 		// This writes the strip data out to a VTX file
-		void WriteVTXFile( studiohdr_t *pHdr, char const* pFileName, TotalMeshStats_t const& stats );
+		void WriteVTXFile( studiohdr_t *pHdr, char const* pFileName, TotalMeshStats_t const& stats, CUtlBuffer &indices );
 
 
 		// This writes the GL debugging files
@@ -2997,7 +2998,7 @@ namespace OptimizedModel
 	}
 
 	void COptimizedModel::WriteVTXFile( studiohdr_t *pHdr, const char *pFileName, 
-		TotalMeshStats_t const& stats )
+		TotalMeshStats_t const& stats, CUtlBuffer &indices )
 	{
 
 		// calculate file offsets
@@ -3134,7 +3135,7 @@ namespace OptimizedModel
 		// ShowStats();
 #endif
 
-		m_FileBuffer->WriteToFile( pFileName, m_EndOfFileOffset );
+		ModelCompileBuffers::Store( indices, m_FileBuffer->GetPointer( 0 ), m_EndOfFileOffset );
 
 		FileHeader_t *pVtxHeader = ( FileHeader_t * )m_FileBuffer->GetPointer( 0 );
 		SanityCheckVertexBoneLODFlags( pHdr, pVtxHeader );
@@ -3304,7 +3305,7 @@ namespace OptimizedModel
 
 	bool COptimizedModel::OptimizeFromStudioHdr( studiohdr_t *pHdr, s_bodypart_t *pSrcBodyParts, int vertCacheSize,
 		bool usesFixedFunction, bool bForceSoftwareSkin, bool bHWFlex, int maxBonesPerVert, int maxBonesPerFace,
-		int maxBonesPerStrip, const char *pFileName, const char *glViewFileName )
+		int maxBonesPerStrip, const char *pFileName, const char *glViewFileName, CUtlBuffer &indices )
 	{
 		Assert( maxBonesPerVert <= MAX_NUM_BONES_PER_VERT );
 		Assert( maxBonesPerStrip <= MAX_NUM_BONES_PER_STRIP );
@@ -3321,7 +3322,7 @@ namespace OptimizedModel
 		stats.m_TotalMaterialReplacements = CalcNumMaterialReplacements();
 
 		// Write it out to disk
-		WriteVTXFile( pHdr, pFileName, stats );
+		WriteVTXFile( pHdr, pFileName, stats, indices );
 
 		// Write out debugging files....
 		WriteGLViewFiles( pHdr, glViewFileName );
@@ -4366,7 +4367,7 @@ got_one:
 		}
 	}
 
-	void WriteOptimizedFiles( studiohdr_t *phdr, s_bodypart_t *pSrcBodyParts )
+	void BuildIndexBuffers( studiohdr_t *phdr, s_bodypart_t *pSrcBodyParts, ModelCompileBuffers &buffers )
 	{
 		char		filename[MAX_PATH];
 		char		tmpFileName[MAX_PATH];
@@ -4405,7 +4406,7 @@ got_one:
 				3,		// bones/vert
 				3*3,		// bones/tri
 				512,	// bones/strip
-				tmpFileName, glViewFilename );
+				tmpFileName, glViewFilename, buffers.software );
 		}
 
 		if ( g_gameinfo.bSupportsDX8 && !g_bFastBuild )
@@ -4422,7 +4423,7 @@ got_one:
 				3  /* bones/vert */, 
 				9  /* bones/tri */, 
 				16  /* bones/strip */,
-				tmpFileName, glViewFilename );
+				tmpFileName, glViewFilename, buffers.dx80 );
 		}
 
 		if ( true )	// Always process dx90
@@ -4439,7 +4440,7 @@ got_one:
 				3  /* bones/vert */, 
 				9  /* bones/tri */, 
 				53  /* bones/strip */,
-				tmpFileName, glViewFilename );
+				tmpFileName, glViewFilename, buffers.dx90 );
 		}
 
 		s_StringTable.Purge();

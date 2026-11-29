@@ -1,5 +1,5 @@
 // rmdl_write.cpp
-// Converts MDL v49 + VVD + VTX output from studiomdl into RMDL v54 (increment 10) + VG
+// Writes RMDL v54 (increment 10) and VG from in-memory compiler data.
 // Based on rmdlconv by rexx (GPL v3) - https://github.com/r-ex/rmdlconv
 //
 // Apex Legends Season 3-4 format (v10, studiohdr version 54)
@@ -18,7 +18,8 @@
 #include <algorithm>
 
 // Use studiomdl's own headers for the MDL v49 and VTX structures
-#include "studio.h"
+#include "rmdl_write.h"
+#include "compile_buffers.h"
 #include "optimize.h"
 #include "mathlib/mathlib.h"
 #include "tier0/icommandline.h"
@@ -42,6 +43,7 @@
 // avoid issues with the studiomdl string-table patching order.
 extern int    numcdtextures;
 extern char*  cdtextures[16];
+extern bool   g_parseable_completion_output;
 extern char   g_outname[MAX_PATH]; // e.g. "weapons\smr\w_smr.mdl"
 
 // Game content root â€” declared in utils_common/filesystem_tools.cpp.
@@ -1474,7 +1476,7 @@ static void R5_WriteVGFile(const char* path, r5_VGBuilder& b)
     FILE* f = fopen(path, "wb");
     if (!f)
     {
-        printf("ERROR: failed to open VG output '%s'\n", path);
+        MdlError("Could not open VG output '%s'\n", path);
         return;
     }
 
@@ -1535,10 +1537,11 @@ static void R5_WriteVGFile(const char* path, r5_VGBuilder& b)
     b.hdr.dataSize = (int32_t)ftell(f);
 
     // Rewrite header with filled offsets
-    fseek(f, 0, SEEK_SET);
-    fwrite(&b.hdr, sizeof(r5_vg_FileHeader_t), 1, f);
-
-    fclose(f);
+    const bool complete = !ferror(f) && b.hdr.dataSize > 0 &&
+        fseek(f, 0, SEEK_SET) == 0 && fwrite(&b.hdr, sizeof(b.hdr), 1, f) == 1;
+    const int closeResult = fclose(f);
+    if (!complete || closeResult != 0)
+        MdlError("Incomplete VG output '%s'\n", path);
 
     printf("  [VG] Written: %s (%d bytes)\n", path, b.hdr.dataSize);
 }
@@ -2311,25 +2314,6 @@ static void R5_ConvertLinearBones(const studiohdr_t* pOld)
 // Main Conversion Entry Point
 //=============================================================================
 
-static char* R5_LoadFile(const char* path, size_t& outSize)
-{
-    FILE* f = fopen(path, "rb");
-    if (!f)
-    {
-        printf("  [RMDL] Cannot open '%s'\n", path);
-        outSize = 0;
-        return nullptr;
-    }
-    fseek(f, 0, SEEK_END);
-    outSize = (size_t)ftell(f);
-    fseek(f, 0, SEEK_SET);
-
-    char* buf = new char[outSize];
-    fread(buf, 1, outSize, f);
-    fclose(f);
-    return buf;
-}
-
 static std::string R5_ReplaceExt(const std::string& path, const char* newExt)
 {
     size_t dot = path.rfind('.');
@@ -2338,13 +2322,13 @@ static std::string R5_ReplaceExt(const std::string& path, const char* newExt)
     return path.substr(0, dot) + newExt;
 }
 
-static bool R5_LoadWeightSidecar(const std::string& path, int expectedVertexCount,
+static bool R5_ReadWeights(const CUtlBuffer& weights, int expectedVertexCount,
     std::vector<r5_weight_sidecar_record_t>& outRecords)
 {
-    size_t size = 0;
-    char* data = R5_LoadFile(path.c_str(), size);
-    if (!data)
+    const size_t size = weights.TellPut();
+    if (!size)
         return false;
+    const void* data = weights.Base();
 
     bool valid = size >= sizeof(r5_weight_sidecar_header_t);
     const r5_weight_sidecar_header_t* header = reinterpret_cast<const r5_weight_sidecar_header_t*>(data);
@@ -2361,10 +2345,9 @@ static bool R5_LoadWeightSidecar(const std::string& path, int expectedVertexCoun
     }
     else
     {
-        printf("  [RMDL] WARNING: ignoring invalid extended-weight sidecar '%s'\n", path.c_str());
+        printf("  [RMDL] WARNING: ignoring invalid extended weights\n");
     }
 
-    delete[] data;
     return valid;
 }
 
@@ -2421,36 +2404,7 @@ static std::string R5_RelativeToGamedir(const std::string& mdlPath,
 // (Previously spawned R5-AnimConv.exe as a subprocess; now calls the
 //  embedded R5-AnimConv source directly via animconv_wrapper.h.)
 //-----------------------------------------------------------------------------
-static void R5_RunAnimConv(const char* mdlFilePath)
-{
-    printf("[RMDL] Running in-process anim conversion on '%s'\n", mdlFilePath);
-    R5_ConvertMDLAnimations(mdlFilePath,
-                             gamedir,
-                             s_overrideRrigPath.c_str(),
-                             s_overrideRseqPath.c_str(),
-                             /*verbose=*/false);
-}
-
-// Remove the temporary Source-format products once their data has been
-// converted. Animation-only QCs still produce a transient MDL for animconv,
-// but deliberately do not produce an RMDL or VG.
-static void R5_RemoveIntermediateModelFiles(const std::string& mdlPath)
-{
-    std::string stem = mdlPath;
-    const size_t dot = stem.rfind('.');
-    if (dot != std::string::npos)
-        stem = stem.substr(0, dot);
-
-    static const char* kTemporaryExtensions[] = {
-        ".mdl", ".vvd", ".r5weights", ".ani",
-        ".sw.vtx", ".dx80.vtx", ".dx90.vtx",
-        nullptr
-    };
-    for (int i = 0; kTemporaryExtensions[i]; ++i)
-        remove((stem + kTemporaryExtensions[i]).c_str());
-}
-
-static bool R5_HasRenderableMesh(const studiohdr_t* pHdr)
+bool R5_HasRenderableMesh(const studiohdr_t* pHdr)
 {
     for (int bodyPartIndex = 0; bodyPartIndex < pHdr->numbodyparts; ++bodyPartIndex)
     {
@@ -2712,7 +2666,7 @@ static void R5_WriteRuiSection(const RuiFile& ruiFile, const studiohdr_t* pOldHd
     R5_AlignData(s_pData);
 }
 
-void WriteRMDLFiles(const studiohdr_t* pInMemMDL, const char* mdlFilePath)
+void WriteRMDLFiles(studiohdr_t* model, ModelCompileBuffers& buffers, const char* modelPath)
 {
     s_bZeroGuids    = (CommandLine()->FindParm("-vmtext")      != 0);
     s_bConvertAnims = (CommandLine()->FindParm("-convertanims") != 0);
@@ -2724,23 +2678,24 @@ void WriteRMDLFiles(const studiohdr_t* pInMemMDL, const char* mdlFilePath)
     const char* spVal = CommandLine()->ParmValue("-sp", (const char*)nullptr);
     s_overrideRseqPath = spVal ? spVal : "";
 
-    std::string mdlPath(mdlFilePath);
-
+    const std::string mdlPath(modelPath);
+    std::string rigPath;
     if (s_bConvertAnims)
-        R5_RunAnimConv(mdlFilePath);
+    {
+        printf("[RMDL] Compiling animation assets from memory\n");
+        rigPath = R5_CompileAnimationAssets(reinterpret_cast<char*>(model), model->length,
+            gamedir, s_overrideRrigPath.c_str(), s_overrideRseqPath.c_str(), false);
+        if (rigPath.empty())
+            MdlError("Could not compile animation assets for '%s'\n", modelPath);
+    }
 
-    if (!R5_HasRenderableMesh(pInMemMDL))
+    if (!R5_HasRenderableMesh(model))
     {
         printf("[RMDL] Animation-only QC: skipping RMDL/VG output.\n");
-        R5_RemoveIntermediateModelFiles(mdlPath);
         return;
     }
 
     printf("\n[RMDL] Writing v10...\n");
-
-    std::string vvdPath  = R5_ReplaceExt(mdlPath, ".vvd");
-    std::string vtxPath  = R5_ReplaceExt(mdlPath, ".dx90.vtx");
-    std::string weightPath = R5_ReplaceExt(mdlPath, ".r5weights");
 
     // All output goes into gamedir\compiled\<modelname_path>\:
     //   gamedir\compiled\weapons\smr\w_smr.rmdl
@@ -2770,40 +2725,19 @@ void WriteRMDLFiles(const studiohdr_t* pInMemMDL, const char* mdlFilePath)
             R5_CreateDirsRecursive(rmdlPath.substr(0, lastSlash));
     }
 
-    // Where collisionmodel.cpp wrote the phy (gamedir\models\<rel>\stem.phy)
-    const std::string phySrc   = gamedirStr + "models\\" + relStem + ".phy";
-    const std::string phyDst   = compiledDir + relStem + ".phy";
-
-    // MDL is already in memory â€” no disk read needed.
-    const studiohdr_t* pOldHdr = pInMemMDL;
-
-    // VVD and VTX must be read from disk: they are finalized by studiomdl's
-    // LOD-fixup pass which modifies them after writing.
-
-    // Load VVD
-    size_t vvdSize = 0;
-    char*  vvdBuf  = R5_LoadFile(vvdPath.c_str(), vvdSize);
-    if (!vvdBuf)
+    const std::string phyDst = compiledDir + relStem + ".phy";
+    const studiohdr_t* pOldHdr = model;
+    if (buffers.vertices.TellPut() < sizeof(r5_vertexFileHeader_t) ||
+        buffers.dx90.TellPut() < sizeof(OptimizedModel::FileHeader_t))
     {
-        printf("ERROR: Could not load VVD '%s'\n", vvdPath.c_str());
+        MdlError("Missing finalized geometry for '%s'\n", modelPath);
         return;
     }
 
-    // Load VTX
-    size_t vtxSize = 0;
-    char*  vtxBuf  = R5_LoadFile(vtxPath.c_str(), vtxSize);
-    if (!vtxBuf)
-    {
-        printf("ERROR: Could not load VTX '%s'\n", vtxPath.c_str());
-        delete[] vvdBuf;
-        return;
-    }
-    const r5_vertexFileHeader_t* pVVD = reinterpret_cast<const r5_vertexFileHeader_t*>(vvdBuf);
-    const OptimizedModel::FileHeader_t* pVTX =
-        reinterpret_cast<const OptimizedModel::FileHeader_t*>(vtxBuf);
-
+    const auto* pVVD = static_cast<const r5_vertexFileHeader_t*>(buffers.vertices.Base());
+    const auto* pVTX = static_cast<const OptimizedModel::FileHeader_t*>(buffers.dx90.Base());
     std::vector<r5_weight_sidecar_record_t> sidecarWeights;
-    R5_LoadWeightSidecar(weightPath, pVVD->numLODVertexes[0], sidecarWeights);
+    R5_ReadWeights(buffers.weights, pVVD->numLODVertexes[0], sidecarWeights);
     const bool hasExtendedWeights = R5_HasExtendedWeights(sidecarWeights);
 
     // Allocate output buffer
@@ -2855,6 +2789,10 @@ void WriteRMDLFiles(const studiohdr_t* pInMemMDL, const char* mdlFilePath)
     s_pHdr->rootLOD        = pOldHdr->rootLOD;
     s_pHdr->numAllowedRootLODs = pOldHdr->numAllowedRootLODs;
     s_pHdr->flVertAnimFixedPointScale = pOldHdr->flVertAnimFixedPointScale;
+    // RePak uses the component sizes for the mdl_ header even when the
+    // geometry is streamed from a separate VG. Embedded offsets stay zero.
+    s_pHdr->vtxSize   = buffers.dx90.TellPut();
+    s_pHdr->vvdSize   = buffers.vertices.TellPut();
     s_pHdr->phyOffset = -123456;  // sentinel for no embedded .phy (matches rmdlconv and working game models)
     s_pHdr->phySize   = 0;
 
@@ -2945,51 +2883,20 @@ void WriteRMDLFiles(const studiohdr_t* pInMemMDL, const char* mdlFilePath)
     s_pHdr->length = (int)(s_pData - s_pBase);
 
     //-----------------------------------------------------------------------
-    // Write .rmdl file
-    //-----------------------------------------------------------------------
-    FILE* rmdlOut = fopen(rmdlPath.c_str(), "wb");
-    if (rmdlOut)
-    {
-        fwrite(s_pBase, 1, s_pHdr->length, rmdlOut);
-        fclose(rmdlOut);
-        printf("  [RMDL] Written: %s (%d bytes)\n", rmdlPath.c_str(), s_pHdr->length);
-    }
-    else
-    {
-        printf("ERROR: Could not write RMDL '%s'\n", rmdlPath.c_str());
-    }
-
-    //-----------------------------------------------------------------------
     // Write .rson file (RMDL â†’ RRIG linkage)
     // Only generated when -convertanims produced a .rrig.
     // Format: LF line endings, TAB-indented paths with backslashes.
     //-----------------------------------------------------------------------
-    if (s_bConvertAnims)
+    if (!rigPath.empty())
     {
-        std::string rsonPath    = R5_ReplaceExt(rmdlPath, ".rson");
-
-        // Build RRIG relative path matching animconv logic:
-        // animconv replaces a leading "mdl" prefix with "animrig" in
-        // the MDL header name.  relStem may start with "mdl\" when
-        // $modelname includes the mdl/ prefix, so mirror that transform.
-        std::string rrigRelPath = relStem;
-        if (rrigRelPath.size() >= 4 &&
-            (_strnicmp(rrigRelPath.c_str(), "mdl\\", 4) == 0 ||
-             _strnicmp(rrigRelPath.c_str(), "mdl/", 4) == 0))
-        {
-            rrigRelPath = "animrig" + rrigRelPath.substr(3);
-        }
-        else
-        {
-            rrigRelPath = "animrig\\" + rrigRelPath;
-        }
-        rrigRelPath += ".rrig";
+        const std::string rsonPath = R5_ReplaceExt(rmdlPath, ".rson");
+        std::replace(rigPath.begin(), rigPath.end(), '/', '\\');
 
         FILE* rsonOut = fopen(rsonPath.c_str(), "wb");
         if (rsonOut)
         {
             fprintf(rsonOut, "rigs:\n[\n\t%s\n]\nseqs:\n[\n]\n",
-                    rrigRelPath.c_str());
+                    rigPath.c_str());
             fclose(rsonOut);
             printf("  [RMDL] Written .rson: %s\n", rsonPath.c_str());
         }
@@ -3003,44 +2910,14 @@ void WriteRMDLFiles(const studiohdr_t* pInMemMDL, const char* mdlFilePath)
     //-----------------------------------------------------------------------
     // Build and write .vg file
     //-----------------------------------------------------------------------
-    if (pOldHdr->numbodyparts > 0)
-    {
-        r5_VGBuilder vgBuilder{};
-        memset(&vgBuilder.hdr, 0, sizeof(r5_vg_FileHeader_t));
-        vgBuilder.currentVertBufferSize = 0;
-        vgBuilder.defaultFlags = 0;
+    r5_VGBuilder vgBuilder{};
+    if (!R5_BuildVGData(vgBuilder, s_pHdr, pVTX, pVVD, sidecarWeights))
+        MdlError("Could not build VG for '%s'\n", modelPath);
+    R5_WriteVGFile(vgPath.c_str(), vgBuilder);
 
-        bool ok = R5_BuildVGData(vgBuilder, s_pHdr, pVTX, pVVD, sidecarWeights);
-        if (ok)
-        {
-            R5_WriteVGFile(vgPath.c_str(), vgBuilder);
-        }
-    }
-    else
-    {
-        printf("  [VG] No body parts, skipping VG generation.\n");
-    }
+    const int savedChecksum = s_pHdr->checksum;
 
-    //-----------------------------------------------------------------------
-    // Cleanup in-memory buffers
-    //-----------------------------------------------------------------------
-    const int savedChecksum = s_pHdr ? s_pHdr->checksum : pOldHdr->checksum;
-    delete[] s_pBase;
-    delete[] vvdBuf;
-    delete[] vtxBuf;
-
-    s_pBase = nullptr;
-    s_pData = nullptr;
-    s_pHdr  = nullptr;
-    s_stringTable.clear();
-
-    //-----------------------------------------------------------------------
-    // Convert studiomdl .phy â†’ Apex relocatable-blob PHY format.
-    //
-    // Source Engine produces IVP compact-surface collision data which is
-    // incompatible with Apex's native physics geometry format.  We
-    // deserialise each CPhysCollide, extract polyhedron data via
-    // IPhysicsCollision, and repack as an Apex relocatable blob (id >= 1).
+    // Pack the cooked collision solids as Apex relocatable physics data.
     //
     // Apex .phy file layout:
     //   [20-byte IVPS header]  { size=20, id>=1, solidCount, checkSum, kvOffset }
@@ -3056,461 +2933,366 @@ void WriteRMDLFiles(const studiohdr_t* pInMemMDL, const char* mdlFilePath)
     {
         extern IPhysicsCollision *physcollision;
 
-        DWORD attr = GetFileAttributesA(phySrc.c_str());
-        if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY))
+        if (buffers.collision.solids.Count())
         {
-            printf("  [PHY] Found source: %s\n", phySrc.c_str());
-            FILE* phyIn = fopen(phySrc.c_str(), "rb");
-            if (phyIn)
+            const int kvSize = buffers.collision.keyValues.TellPut();
+
+            // --- Collect per-solid / per-convex / raw geometry data ---
+            struct ConvexData {
+                std::vector<Vector>                       verts;
+                std::vector<std::vector<uint8_t>>         faces;     // per face: vertex indices
+                struct Edge { uint8_t v[4]; };             // {v0,v1,faceA,faceB}
+                std::vector<Edge>                         edges;
+                float center[3];
+                float inradius;
+            };
+            struct SolidData {
+                std::vector<ConvexData> convexes;
+                Vector aabbMins, aabbMaxs;
+                Vector massCenter;
+                float  volume;
+            };
+            std::vector<SolidData> solids;
+
+            for (int si = 0; si < buffers.collision.solids.Count(); ++si)
             {
-                fseek(phyIn, 0, SEEK_END);
-                long phyFileSize = ftell(phyIn);
-                if (phyFileSize < 0) phyFileSize = 0;
-                fseek(phyIn, 0, SEEK_SET);
-                char* phyBuf = new char[phyFileSize > 0 ? phyFileSize : 1];
-                phyFileSize = (long)fread(phyBuf, 1, phyFileSize, phyIn);
-                fclose(phyIn);
-                remove(phySrc.c_str());
+                CPhysCollide* pCollide = buffers.collision.solids[si];
+                if (!pCollide)
+                    continue;
 
-                // --- Parse Source phyheader_t (16-byte) ---
-                // Validate every size against the file before using it.
-                int srcHdrSize    = 0;
-                int srcSolidCount = 0;
-                if (phyFileSize >= 16)
+                SolidData sd;
+                sd.volume = physcollision->CollideVolume(pCollide);
+                physcollision->CollideGetMassCenter(pCollide, &sd.massCenter);
+                physcollision->CollideGetAABB(&sd.aabbMins, &sd.aabbMaxs,
+                    pCollide, vec3_origin, vec3_angle);
+
+                // Extract convex pieces.
+                const int kMaxConvexes = 4096;
+                std::vector<CPhysConvex*> convexArray(kMaxConvexes);
+                int numConvex = physcollision->GetConvexesUsedInCollideable(
+                    pCollide, convexArray.data(), kMaxConvexes);
+                if (numConvex >= kMaxConvexes)
+                    printf("  [PHY] WARNING: solid %d has %d+ convex pieces, extra pieces are dropped\n",
+                           si, kMaxConvexes);
+
+                for (int ci = 0; ci < numConvex; ci++)
                 {
-                    srcHdrSize    = *reinterpret_cast<int*>(phyBuf + 0);
-                    srcSolidCount = *reinterpret_cast<int*>(phyBuf + 8);
-                }
-                if (srcHdrSize < 16 || srcHdrSize > phyFileSize || srcSolidCount < 0)
-                {
-                    printf("  [PHY] WARNING: invalid .phy header in '%s', skipping collision\n", phySrc.c_str());
-                    srcHdrSize    = (int)phyFileSize;
-                    srcSolidCount = 0;
-                }
-
-                // Walk solids to find their ranges and the key-value text boundary.
-                struct SolidRange { long offset; int size; };
-                std::vector<SolidRange> solidRanges;
-                long cursor = srcHdrSize;
-                for (int i = 0; i < srcSolidCount; i++)
-                {
-                    if (cursor + 4 > phyFileSize) break;
-                    int solidSize = *reinterpret_cast<int*>(phyBuf + cursor);
-                    if (solidSize < 0 || solidSize > phyFileSize - (cursor + 4))
-                    {
-                        printf("  [PHY] WARNING: solid %d has an invalid size, ignoring the rest\n", i);
-                        break;
-                    }
-                    solidRanges.push_back({ cursor + 4, solidSize });
-                    cursor += 4 + solidSize;
-                }
-                long kvStart = cursor;
-                long kvSize  = phyFileSize - kvStart;
-                if (kvSize < 0) kvSize = 0;
-
-                // ---------------------------------------------------------------
-                // Deserialise each solid's collision data into CPhysCollide
-                // objects, extract convex polyhedron geometry, and build the
-                // Apex relocatable blob.
-                // ---------------------------------------------------------------
-
-                // --- Collect per-solid / per-convex / raw geometry data ---
-                struct ConvexData {
-                    std::vector<Vector>                       verts;
-                    std::vector<std::vector<uint8_t>>         faces;     // per face: vertex indices
-                    struct Edge { uint8_t v[4]; };             // {v0,v1,faceA,faceB}
-                    std::vector<Edge>                         edges;
-                    float center[3];
-                    float inradius;
-                };
-                struct SolidData {
-                    std::vector<ConvexData> convexes;
-                    Vector aabbMins, aabbMaxs;
-                    Vector massCenter;
-                    float  volume;
-                };
-                std::vector<SolidData> solids;
-
-                for (int si = 0; si < (int)solidRanges.size(); si++)
-                {
-                    int solidSize = solidRanges[si].size;
-                    char* solidBuf = phyBuf + solidRanges[si].offset;
-
-                    CPhysCollide* pCollide = physcollision->UnserializeCollide(
-                        solidBuf, solidSize, si);
-                    if (!pCollide) {
-                        printf("  [PHY] WARNING: UnserializeCollide failed for solid %d\n", si);
+                    CPolyhedron* poly = physcollision->PolyhedronFromConvex(
+                        convexArray[ci], false);
+                    if (!poly || poly->iVertexCount == 0) {
+                        printf("  [PHY] WARNING: PolyhedronFromConvex returned "
+                               "null/empty for solid %d convex %d\n", si, ci);
+                        if (poly) poly->Release();
                         continue;
                     }
 
-                    SolidData sd;
-                    sd.volume = physcollision->CollideVolume(pCollide);
-                    physcollision->CollideGetMassCenter(pCollide, &sd.massCenter);
-                    physcollision->CollideGetAABB(&sd.aabbMins, &sd.aabbMaxs,
-                        pCollide, vec3_origin, vec3_angle);
-
-                    // Extract convex pieces.
-                    const int kMaxConvexes = 4096;
-                    std::vector<CPhysConvex*> convexArray(kMaxConvexes);
-                    int numConvex = physcollision->GetConvexesUsedInCollideable(
-                        pCollide, convexArray.data(), kMaxConvexes);
-                    if (numConvex >= kMaxConvexes)
-                        printf("  [PHY] WARNING: solid %d has %d+ convex pieces, extra pieces are dropped\n",
-                               si, kMaxConvexes);
-
-                    for (int ci = 0; ci < numConvex; ci++)
+                    // The Apex blob stores vertex and face indices as bytes with
+                    // 0xFF as the padding / "no face" marker, and each face record
+                    // holds at most 32 vertex indices. Anything larger cannot be
+                    // represented, so skip it rather than write corrupt indices.
+                    int maxFaceVerts = 0;
+                    for (int fi = 0; fi < poly->iPolygonCount; fi++)
+                        maxFaceVerts = (std::max)(maxFaceVerts, (int)poly->pPolygons[fi].iIndexCount);
+                    if (poly->iVertexCount > 255 || poly->iPolygonCount > 255 || maxFaceVerts > 32)
                     {
-                        CPolyhedron* poly = physcollision->PolyhedronFromConvex(
-                            convexArray[ci], false);
-                        if (!poly || poly->iVertexCount == 0) {
-                            printf("  [PHY] WARNING: PolyhedronFromConvex returned "
-                                   "null/empty for solid %d convex %d\n", si, ci);
-                            if (poly) poly->Release();
-                            continue;
-                        }
-
-                        // The Apex blob stores vertex and face indices as bytes with
-                        // 0xFF as the padding / "no face" marker, and each face record
-                        // holds at most 32 vertex indices. Anything larger cannot be
-                        // represented, so skip it rather than write corrupt indices.
-                        int maxFaceVerts = 0;
-                        for (int fi = 0; fi < poly->iPolygonCount; fi++)
-                            maxFaceVerts = (std::max)(maxFaceVerts, (int)poly->pPolygons[fi].iIndexCount);
-                        if (poly->iVertexCount > 255 || poly->iPolygonCount > 255 || maxFaceVerts > 32)
-                        {
-                            printf("  [PHY] WARNING: solid %d convex %d is too complex for the Apex format "
-                                   "(%d verts, %d faces, %d verts on one face; max 255/255/32), skipping it. "
-                                   "Simplify or split the collision mesh.\n",
-                                   si, ci, poly->iVertexCount, poly->iPolygonCount, maxFaceVerts);
-                            poly->Release();
-                            continue;
-                        }
-
-                        ConvexData cd;
-
-                        // --- Vertices ---
-                        for (int vi = 0; vi < poly->iVertexCount; vi++)
-                            cd.verts.push_back(poly->pVertices[vi]);
-
-                        // --- Faces (polygon vertex indices from line refs) ---
-                        for (int fi = 0; fi < poly->iPolygonCount; fi++)
-                        {
-                            const Polyhedron_IndexedPolygon_t& pg = poly->pPolygons[fi];
-                            std::vector<uint8_t> faceVerts;
-                            for (int ri = 0; ri < pg.iIndexCount; ri++)
-                            {
-                                const Polyhedron_IndexedLineReference_t& ref =
-                                    poly->pIndices[pg.iFirstIndex + ri];
-                                const Polyhedron_IndexedLine_t& line =
-                                    poly->pLines[ref.iLineIndex];
-                                faceVerts.push_back(
-                                    (uint8_t)line.iPointIndices[ref.iEndPointIndex]);
-                            }
-                            cd.faces.push_back(std::move(faceVerts));
-                        }
-
-                        // --- Edges â†’ {v0, v1, faceA, faceB} ---
-                        // Build edge-to-face map: each line is shared by 2 faces.
-                        std::vector<uint8_t> lineFaceA(poly->iLineCount, 0xFF);
-                        std::vector<uint8_t> lineFaceB(poly->iLineCount, 0xFF);
-                        for (int fi = 0; fi < poly->iPolygonCount; fi++)
-                        {
-                            const Polyhedron_IndexedPolygon_t& pg = poly->pPolygons[fi];
-                            for (int ri = 0; ri < pg.iIndexCount; ri++)
-                            {
-                                unsigned short li =
-                                    poly->pIndices[pg.iFirstIndex + ri].iLineIndex;
-                                if (lineFaceA[li] == 0xFF)
-                                    lineFaceA[li] = (uint8_t)fi;
-                                else
-                                    lineFaceB[li] = (uint8_t)fi;
-                            }
-                        }
-                        for (int li = 0; li < poly->iLineCount; li++)
-                        {
-                            ConvexData::Edge e;
-                            e.v[0] = (uint8_t)poly->pLines[li].iPointIndices[0];
-                            e.v[1] = (uint8_t)poly->pLines[li].iPointIndices[1];
-                            e.v[2] = lineFaceA[li];
-                            e.v[3] = lineFaceB[li];
-                            cd.edges.push_back(e);
-                        }
-
-                        // --- Convex center & inradius ---
-                        Vector cvxMins = cd.verts[0], cvxMaxs = cd.verts[0];
-                        for (size_t vi = 1; vi < cd.verts.size(); vi++) {
-                            VectorMin(cd.verts[vi], cvxMins, cvxMins);
-                            VectorMax(cd.verts[vi], cvxMaxs, cvxMaxs);
-                        }
-                        cd.center[0] = (cvxMins.x + cvxMaxs.x) * 0.5f;
-                        cd.center[1] = (cvxMins.y + cvxMaxs.y) * 0.5f;
-                        cd.center[2] = (cvxMins.z + cvxMaxs.z) * 0.5f;
-                        float hx = (cvxMaxs.x - cvxMins.x) * 0.5f;
-                        float hy = (cvxMaxs.y - cvxMins.y) * 0.5f;
-                        float hz = (cvxMaxs.z - cvxMins.z) * 0.5f;
-                        cd.inradius = hx;
-                        if (hy < cd.inradius) cd.inradius = hy;
-                        if (hz < cd.inradius) cd.inradius = hz;
-
+                        printf("  [PHY] WARNING: solid %d convex %d is too complex for the Apex format "
+                               "(%d verts, %d faces, %d verts on one face; max 255/255/32), skipping it. "
+                               "Simplify or split the collision mesh.\n",
+                               si, ci, poly->iVertexCount, poly->iPolygonCount, maxFaceVerts);
                         poly->Release();
-                        sd.convexes.push_back(std::move(cd));
+                        continue;
                     }
 
-                    physcollision->DestroyCollide(pCollide);
-                    solids.push_back(std::move(sd));
-                }
+                    ConvexData cd;
 
-                // ---------------------------------------------------------------
-                // Build the relocatable blob.
-                // Layout: BlobHeader â†’ Solid[] â†’ Convex[] â†’ vertex/face/edge data
-                // ---------------------------------------------------------------
-                const int BLOB_HDR  = 32;
-                const int SOLID_SZ  = 144;
-                const int CONVEX_SZ = 64;
+                    // --- Vertices ---
+                    for (int vi = 0; vi < poly->iVertexCount; vi++)
+                        cd.verts.push_back(poly->pVertices[vi]);
 
-                int totalConvex = 0;
-                for (auto& s : solids)
-                    totalConvex += (int)s.convexes.size();
-
-                // Phase 1: calculate offsets for each data block.
-                int solidArrayOff  = BLOB_HDR;
-                int convexArrayOff = solidArrayOff + SOLID_SZ * (int)solids.size();
-                int dataOff        = convexArrayOff + CONVEX_SZ * totalConvex;
-
-                // Per-convex data offsets.
-                struct ConvexOffsets { int verts, faces, edges; };
-                std::vector<ConvexOffsets> cvxOffsets;
-                for (auto& s : solids) {
-                    for (auto& c : s.convexes) {
-                        ConvexOffsets co;
-                        co.verts = dataOff;
-                        dataOff += (int)c.verts.size() * 12; // 3 floats
-                        co.faces = dataOff;
-                        dataOff += (int)c.faces.size() * 32; // 32 B per face
-                        co.edges = dataOff;
-                        dataOff += (int)c.edges.size() * 4;  // 4 B per edge
-                        cvxOffsets.push_back(co);
-                    }
-                }
-                int totalBlobSize = dataOff;
-
-                // Phase 2: allocate and fill the blob.
-                std::vector<uint8_t> blob(totalBlobSize, 0);
-
-                // -- Blob header (32 bytes) --
-                *reinterpret_cast<int64_t*>(&blob[0])  = solidArrayOff; // relptr
-                *reinterpret_cast<int32_t*>(&blob[8])  = (int)solids.size();
-                *reinterpret_cast<int32_t*>(&blob[24]) = totalBlobSize;
-
-                // -- Solid entries --
-                int cvxIdx = 0;
-                int curConvexOff = convexArrayOff;
-                for (int si = 0; si < (int)solids.size(); si++)
-                {
-                    uint8_t* sp = &blob[solidArrayOff + si * SOLID_SZ];
-                    SolidData& sd = solids[si];
-
-                    // +0: relptr to convex array
-                    *reinterpret_cast<int64_t*>(sp + 0) = curConvexOff;
-                    // +8: numConvexes
-                    *reinterpret_cast<int32_t*>(sp + 8) = (int)sd.convexes.size();
-                    // +16: scale = 1.0f
-                    *reinterpret_cast<float*>(sp + 16)  = 1.0f;
-                    // +32: volume center (geometric center of AABB)
-                    float vc[3] = {
-                        (sd.aabbMins.x + sd.aabbMaxs.x) * 0.5f,
-                        (sd.aabbMins.y + sd.aabbMaxs.y) * 0.5f,
-                        (sd.aabbMins.z + sd.aabbMaxs.z) * 0.5f
-                    };
-                    memcpy(sp + 32, vc, 12);
-                    // +48: approximate inertia tensor (diagonal, box approx)
-                    float dx = sd.aabbMaxs.x - sd.aabbMins.x;
-                    float dy = sd.aabbMaxs.y - sd.aabbMins.y;
-                    float dz = sd.aabbMaxs.z - sd.aabbMins.z;
-                    float vf = (sd.volume > 0) ? sd.volume : (dx * dy * dz);
-                    float c12 = vf / 12.0f;
-                    float Ixx = c12 * (dy*dy + dz*dz);
-                    float Iyy = c12 * (dx*dx + dz*dz);
-                    float Izz = c12 * (dx*dx + dy*dy);
-                    *reinterpret_cast<float*>(sp + 48) = Ixx;
-                    *reinterpret_cast<float*>(sp + 64) = Iyy;
-                    *reinterpret_cast<float*>(sp + 80) = Izz;
-                    // off-diagonal = 0 (already zeroed)
-
-                    // +96: center of mass
-                    *reinterpret_cast<float*>(sp + 96)  = sd.massCenter.x;
-                    *reinterpret_cast<float*>(sp + 100) = sd.massCenter.y;
-                    *reinterpret_cast<float*>(sp + 104) = sd.massCenter.z;
-                    // +108: reserved (0)
-                    // +112: AABB mins
-                    *reinterpret_cast<float*>(sp + 112) = sd.aabbMins.x;
-                    *reinterpret_cast<float*>(sp + 116) = sd.aabbMins.y;
-                    *reinterpret_cast<float*>(sp + 120) = sd.aabbMins.z;
-                    // +124: AABB maxs
-                    *reinterpret_cast<float*>(sp + 124) = sd.aabbMaxs.x;
-                    *reinterpret_cast<float*>(sp + 128) = sd.aabbMaxs.y;
-                    *reinterpret_cast<float*>(sp + 132) = sd.aabbMaxs.z;
-
-                    curConvexOff += CONVEX_SZ * (int)sd.convexes.size();
-
-                    // -- Convex entries --
-                    for (int ci = 0; ci < (int)sd.convexes.size(); ci++, cvxIdx++)
+                    // --- Faces (polygon vertex indices from line refs) ---
+                    for (int fi = 0; fi < poly->iPolygonCount; fi++)
                     {
-                        int cOff = convexArrayOff + cvxIdx * CONVEX_SZ;
-                        uint8_t* cp = &blob[cOff];
-                        ConvexData& cd = sd.convexes[ci];
-                        ConvexOffsets& co = cvxOffsets[cvxIdx];
-
-                        // +0..15: convex center + inradius
-                        *reinterpret_cast<float*>(cp + 0)  = cd.center[0];
-                        *reinterpret_cast<float*>(cp + 4)  = cd.center[1];
-                        *reinterpret_cast<float*>(cp + 8)  = cd.center[2];
-                        *reinterpret_cast<float*>(cp + 12) = cd.inradius;
-                        // +16: relptr to vertex list
-                        *reinterpret_cast<int64_t*>(cp + 16) = co.verts;
-                        *reinterpret_cast<int32_t*>(cp + 24) = (int)cd.verts.size();
-                        // +32: relptr to face-vert list
-                        *reinterpret_cast<int64_t*>(cp + 32) = co.faces;
-                        *reinterpret_cast<int32_t*>(cp + 40) = (int)cd.faces.size();
-                        // +48: relptr to edge list
-                        *reinterpret_cast<int64_t*>(cp + 48) = co.edges;
-                        *reinterpret_cast<int32_t*>(cp + 56) = (int)cd.edges.size();
-
-                        // --- Write vertex data ---
-                        for (int vi = 0; vi < (int)cd.verts.size(); vi++)
+                        const Polyhedron_IndexedPolygon_t& pg = poly->pPolygons[fi];
+                        std::vector<uint8_t> faceVerts;
+                        for (int ri = 0; ri < pg.iIndexCount; ri++)
                         {
-                            float* dst = reinterpret_cast<float*>(&blob[co.verts + vi * 12]);
-                            dst[0] = cd.verts[vi].x;
-                            dst[1] = cd.verts[vi].y;
-                            dst[2] = cd.verts[vi].z;
+                            const Polyhedron_IndexedLineReference_t& ref =
+                                poly->pIndices[pg.iFirstIndex + ri];
+                            const Polyhedron_IndexedLine_t& line =
+                                poly->pLines[ref.iLineIndex];
+                            faceVerts.push_back(
+                                (uint8_t)line.iPointIndices[ref.iEndPointIndex]);
                         }
-
-                        // --- Write face data (32 bytes each, 0xFF pad) ---
-                        for (int fi = 0; fi < (int)cd.faces.size(); fi++)
-                        {
-                            uint8_t* fp = &blob[co.faces + fi * 32];
-                            memset(fp, 0xFF, 32);
-                            int n = (int)cd.faces[fi].size();
-                            if (n > 32) n = 32;
-                            for (int k = 0; k < n; k++)
-                                fp[k] = cd.faces[fi][k];
-                        }
-
-                        // --- Write edge data (4 bytes each) ---
-                        for (int ei = 0; ei < (int)cd.edges.size(); ei++)
-                        {
-                            uint8_t* ep = &blob[co.edges + ei * 4];
-                            ep[0] = cd.edges[ei].v[0];
-                            ep[1] = cd.edges[ei].v[1];
-                            ep[2] = cd.edges[ei].v[2];
-                            ep[3] = cd.edges[ei].v[3];
-                        }
+                        cd.faces.push_back(std::move(faceVerts));
                     }
-                }
 
-                // ---------------------------------------------------------------
-                // Write the Apex .phy file:  IVPS header + blob + keyvalues
-                // ---------------------------------------------------------------
-                struct IVPSHeader {
-                    int size;            // 20
-                    int id;              // >= 1 â†’ relocatable blob path
-                    int solidCount;
-                    int checkSum;
-                    int keyValuesOffset; // from file start
-                };
-                IVPSHeader ivpsHdr;
-                ivpsHdr.size            = 20;
-                ivpsHdr.id              = 1;
-                ivpsHdr.solidCount      = (int)solids.size();
-                ivpsHdr.checkSum        = savedChecksum;
-                ivpsHdr.keyValuesOffset = 20 + totalBlobSize;
-
-                if (solids.empty())
-                {
-                    printf("  [PHY] WARNING: no usable collision solids, not writing '%s'\n",
-                           phyDst.c_str());
-                }
-                FILE* phyOut = solids.empty() ? nullptr : fopen(phyDst.c_str(), "wb");
-                if (phyOut)
-                {
-                    fwrite(&ivpsHdr, sizeof(IVPSHeader), 1, phyOut);
-                    fwrite(blob.data(), 1, totalBlobSize, phyOut);
-                    if (kvSize > 0)
-                        fwrite(phyBuf + kvStart, 1, kvSize, phyOut);
-                    fclose(phyOut);
-
-                    // Patch the already-written RMDL header on disk:
-                    // set phySize so the mod loader knows to load the .phy file.
-                    // Note: do NOT set STUDIOHDR_FLAGS_HAS_PHYSICS_DATA (0x40000) â€”
-                    // that flag is for pak-embedded physics only. For separate .phy
-                    // files, phySize > 0 is sufficient (verified against reference
-                    // models like slumcity_fencewall which have phySize set but no
-                    // 0x40000 flag).
+                    // --- Edges â†’ {v0, v1, faceA, faceB} ---
+                    // Build edge-to-face map: each line is shared by 2 faces.
+                    std::vector<uint8_t> lineFaceA(poly->iLineCount, 0xFF);
+                    std::vector<uint8_t> lineFaceB(poly->iLineCount, 0xFF);
+                    for (int fi = 0; fi < poly->iPolygonCount; fi++)
                     {
-                        int phyFileSize = (int)(sizeof(IVPSHeader) + totalBlobSize + kvSize);
-                        FILE* rmdlPatch = fopen(rmdlPath.c_str(), "r+b");
-                        if (rmdlPatch)
+                        const Polyhedron_IndexedPolygon_t& pg = poly->pPolygons[fi];
+                        for (int ri = 0; ri < pg.iIndexCount; ri++)
                         {
-                            fseek(rmdlPatch, offsetof(r5_studiohdr_t, phySize), SEEK_SET);
-                            fwrite(&phyFileSize, sizeof(int), 1, rmdlPatch);
-                            fclose(rmdlPatch);
-                            printf("  [PHY] Patched RMDL: phySize=%d\n", phyFileSize);
+                            unsigned short li =
+                                poly->pIndices[pg.iFirstIndex + ri].iLineIndex;
+                            if (lineFaceA[li] == 0xFF)
+                                lineFaceA[li] = (uint8_t)fi;
+                            else
+                                lineFaceB[li] = (uint8_t)fi;
                         }
                     }
+                    for (int li = 0; li < poly->iLineCount; li++)
+                    {
+                        ConvexData::Edge e;
+                        e.v[0] = (uint8_t)poly->pLines[li].iPointIndices[0];
+                        e.v[1] = (uint8_t)poly->pLines[li].iPointIndices[1];
+                        e.v[2] = lineFaceA[li];
+                        e.v[3] = lineFaceB[li];
+                        cd.edges.push_back(e);
+                    }
 
-                    printf("  [PHY] Written Apex relocatable blob: %s "
-                           "(%d solid(s), %d convex(es), %d bytes)\n",
-                           phyDst.c_str(), (int)solids.size(), totalConvex,
-                           totalBlobSize);
-                }
-                else if (!solids.empty())
-                {
-                    printf("  [PHY] WARNING: could not write '%s' (error %lu)\n",
-                           phyDst.c_str(), GetLastError());
+                    // --- Convex center & inradius ---
+                    Vector cvxMins = cd.verts[0], cvxMaxs = cd.verts[0];
+                    for (size_t vi = 1; vi < cd.verts.size(); vi++) {
+                        VectorMin(cd.verts[vi], cvxMins, cvxMins);
+                        VectorMax(cd.verts[vi], cvxMaxs, cvxMaxs);
+                    }
+                    cd.center[0] = (cvxMins.x + cvxMaxs.x) * 0.5f;
+                    cd.center[1] = (cvxMins.y + cvxMaxs.y) * 0.5f;
+                    cd.center[2] = (cvxMins.z + cvxMaxs.z) * 0.5f;
+                    float hx = (cvxMaxs.x - cvxMins.x) * 0.5f;
+                    float hy = (cvxMaxs.y - cvxMins.y) * 0.5f;
+                    float hz = (cvxMaxs.z - cvxMins.z) * 0.5f;
+                    cd.inradius = hx;
+                    if (hy < cd.inradius) cd.inradius = hy;
+                    if (hz < cd.inradius) cd.inradius = hz;
+
+                    poly->Release();
+                    sd.convexes.push_back(std::move(cd));
                 }
 
-                delete[] phyBuf;
+                solids.push_back(std::move(sd));
             }
-            else
+
+            // ---------------------------------------------------------------
+            // Build the relocatable blob.
+            // Layout: BlobHeader â†’ Solid[] â†’ Convex[] â†’ vertex/face/edge data
+            // ---------------------------------------------------------------
+            const int BLOB_HDR  = 32;
+            const int SOLID_SZ  = 144;
+            const int CONVEX_SZ = 64;
+
+            int totalConvex = 0;
+            for (auto& s : solids)
+                totalConvex += (int)s.convexes.size();
+
+            // Phase 1: calculate offsets for each data block.
+            int solidArrayOff  = BLOB_HDR;
+            int convexArrayOff = solidArrayOff + SOLID_SZ * (int)solids.size();
+            int dataOff        = convexArrayOff + CONVEX_SZ * totalConvex;
+
+            // Per-convex data offsets.
+            struct ConvexOffsets { int verts, faces, edges; };
+            std::vector<ConvexOffsets> cvxOffsets;
+            for (auto& s : solids) {
+                for (auto& c : s.convexes) {
+                    ConvexOffsets co;
+                    co.verts = dataOff;
+                    dataOff += (int)c.verts.size() * 12; // 3 floats
+                    co.faces = dataOff;
+                    dataOff += (int)c.faces.size() * 32; // 32 B per face
+                    co.edges = dataOff;
+                    dataOff += (int)c.edges.size() * 4;  // 4 B per edge
+                    cvxOffsets.push_back(co);
+                }
+            }
+            int totalBlobSize = dataOff;
+
+            // Phase 2: allocate and fill the blob.
+            std::vector<uint8_t> blob(totalBlobSize, 0);
+
+            // -- Blob header (32 bytes) --
+            *reinterpret_cast<int64_t*>(&blob[0])  = solidArrayOff; // relptr
+            *reinterpret_cast<int32_t*>(&blob[8])  = (int)solids.size();
+            *reinterpret_cast<int32_t*>(&blob[24]) = totalBlobSize;
+
+            // -- Solid entries --
+            int cvxIdx = 0;
+            int curConvexOff = convexArrayOff;
+            for (int si = 0; si < (int)solids.size(); si++)
             {
-                printf("  [PHY] WARNING: could not read '%s'\n", phySrc.c_str());
+                uint8_t* sp = &blob[solidArrayOff + si * SOLID_SZ];
+                SolidData& sd = solids[si];
+
+                // +0: relptr to convex array
+                *reinterpret_cast<int64_t*>(sp + 0) = curConvexOff;
+                // +8: numConvexes
+                *reinterpret_cast<int32_t*>(sp + 8) = (int)sd.convexes.size();
+                // +16: scale = 1.0f
+                *reinterpret_cast<float*>(sp + 16)  = 1.0f;
+                // +32: volume center (geometric center of AABB)
+                float vc[3] = {
+                    (sd.aabbMins.x + sd.aabbMaxs.x) * 0.5f,
+                    (sd.aabbMins.y + sd.aabbMaxs.y) * 0.5f,
+                    (sd.aabbMins.z + sd.aabbMaxs.z) * 0.5f
+                };
+                memcpy(sp + 32, vc, 12);
+                // +48: approximate inertia tensor (diagonal, box approx)
+                float dx = sd.aabbMaxs.x - sd.aabbMins.x;
+                float dy = sd.aabbMaxs.y - sd.aabbMins.y;
+                float dz = sd.aabbMaxs.z - sd.aabbMins.z;
+                float vf = (sd.volume > 0) ? sd.volume : (dx * dy * dz);
+                float c12 = vf / 12.0f;
+                float Ixx = c12 * (dy*dy + dz*dz);
+                float Iyy = c12 * (dx*dx + dz*dz);
+                float Izz = c12 * (dx*dx + dy*dy);
+                *reinterpret_cast<float*>(sp + 48) = Ixx;
+                *reinterpret_cast<float*>(sp + 64) = Iyy;
+                *reinterpret_cast<float*>(sp + 80) = Izz;
+                // off-diagonal = 0 (already zeroed)
+
+                // +96: center of mass
+                *reinterpret_cast<float*>(sp + 96)  = sd.massCenter.x;
+                *reinterpret_cast<float*>(sp + 100) = sd.massCenter.y;
+                *reinterpret_cast<float*>(sp + 104) = sd.massCenter.z;
+                // +108: reserved (0)
+                // +112: AABB mins
+                *reinterpret_cast<float*>(sp + 112) = sd.aabbMins.x;
+                *reinterpret_cast<float*>(sp + 116) = sd.aabbMins.y;
+                *reinterpret_cast<float*>(sp + 120) = sd.aabbMins.z;
+                // +124: AABB maxs
+                *reinterpret_cast<float*>(sp + 124) = sd.aabbMaxs.x;
+                *reinterpret_cast<float*>(sp + 128) = sd.aabbMaxs.y;
+                *reinterpret_cast<float*>(sp + 132) = sd.aabbMaxs.z;
+
+                curConvexOff += CONVEX_SZ * (int)sd.convexes.size();
+
+                // -- Convex entries --
+                for (int ci = 0; ci < (int)sd.convexes.size(); ci++, cvxIdx++)
+                {
+                    int cOff = convexArrayOff + cvxIdx * CONVEX_SZ;
+                    uint8_t* cp = &blob[cOff];
+                    ConvexData& cd = sd.convexes[ci];
+                    ConvexOffsets& co = cvxOffsets[cvxIdx];
+
+                    // +0..15: convex center + inradius
+                    *reinterpret_cast<float*>(cp + 0)  = cd.center[0];
+                    *reinterpret_cast<float*>(cp + 4)  = cd.center[1];
+                    *reinterpret_cast<float*>(cp + 8)  = cd.center[2];
+                    *reinterpret_cast<float*>(cp + 12) = cd.inradius;
+                    // +16: relptr to vertex list
+                    *reinterpret_cast<int64_t*>(cp + 16) = co.verts;
+                    *reinterpret_cast<int32_t*>(cp + 24) = (int)cd.verts.size();
+                    // +32: relptr to face-vert list
+                    *reinterpret_cast<int64_t*>(cp + 32) = co.faces;
+                    *reinterpret_cast<int32_t*>(cp + 40) = (int)cd.faces.size();
+                    // +48: relptr to edge list
+                    *reinterpret_cast<int64_t*>(cp + 48) = co.edges;
+                    *reinterpret_cast<int32_t*>(cp + 56) = (int)cd.edges.size();
+
+                    // --- Write vertex data ---
+                    for (int vi = 0; vi < (int)cd.verts.size(); vi++)
+                    {
+                        float* dst = reinterpret_cast<float*>(&blob[co.verts + vi * 12]);
+                        dst[0] = cd.verts[vi].x;
+                        dst[1] = cd.verts[vi].y;
+                        dst[2] = cd.verts[vi].z;
+                    }
+
+                    // --- Write face data (32 bytes each, 0xFF pad) ---
+                    for (int fi = 0; fi < (int)cd.faces.size(); fi++)
+                    {
+                        uint8_t* fp = &blob[co.faces + fi * 32];
+                        memset(fp, 0xFF, 32);
+                        int n = (int)cd.faces[fi].size();
+                        if (n > 32) n = 32;
+                        for (int k = 0; k < n; k++)
+                            fp[k] = cd.faces[fi][k];
+                    }
+
+                    // --- Write edge data (4 bytes each) ---
+                    for (int ei = 0; ei < (int)cd.edges.size(); ei++)
+                    {
+                        uint8_t* ep = &blob[co.edges + ei * 4];
+                        ep[0] = cd.edges[ei].v[0];
+                        ep[1] = cd.edges[ei].v[1];
+                        ep[2] = cd.edges[ei].v[2];
+                        ep[3] = cd.edges[ei].v[3];
+                    }
+                }
             }
-        }
-        else
-        {
-            printf("  [PHY] No source .phy found at '%s' (model has no "
-                   "$collisionmodel?)\n", phySrc.c_str());
+
+            // ---------------------------------------------------------------
+            // Write the Apex .phy file:  IVPS header + blob + keyvalues
+            // ---------------------------------------------------------------
+            struct IVPSHeader {
+                int size;            // 20
+                int id;              // >= 1 â†’ relocatable blob path
+                int solidCount;
+                int checkSum;
+                int keyValuesOffset; // from file start
+            };
+            IVPSHeader ivpsHdr;
+            ivpsHdr.size            = 20;
+            ivpsHdr.id              = 1;
+            ivpsHdr.solidCount      = (int)solids.size();
+            ivpsHdr.checkSum        = savedChecksum;
+            ivpsHdr.keyValuesOffset = 20 + totalBlobSize;
+
+            if (solids.empty())
+            {
+                printf("  [PHY] WARNING: no usable collision solids, not writing '%s'\n",
+                       phyDst.c_str());
+            }
+            FILE* phyOut = solids.empty() ? nullptr : fopen(phyDst.c_str(), "wb");
+            if (phyOut)
+            {
+                const bool complete = fwrite(&ivpsHdr, sizeof(ivpsHdr), 1, phyOut) == 1 &&
+                    fwrite(blob.data(), 1, totalBlobSize, phyOut) == static_cast<size_t>(totalBlobSize) &&
+                    (kvSize == 0 || fwrite(buffers.collision.keyValues.Base(), 1, kvSize, phyOut) == static_cast<size_t>(kvSize));
+                const int closeResult = fclose(phyOut);
+                if (!complete || closeResult != 0)
+                    MdlError("Incomplete PHY output '%s'\n", phyDst.c_str());
+
+                s_pHdr->phySize = sizeof(IVPSHeader) + totalBlobSize + kvSize;
+
+                printf("  [PHY] Written Apex relocatable blob: %s "
+                       "(%d solid(s), %d convex(es), %d bytes)\n",
+                       phyDst.c_str(), (int)solids.size(), totalConvex,
+                       totalBlobSize);
+            }
+            else if (!solids.empty())
+            {
+                MdlError("Could not write PHY '%s'\n", phyDst.c_str());
+            }
+
         }
     }
 
-    //-----------------------------------------------------------------------
-    // Remove all intermediate files studiomdl writes (MDL, VVD, all VTX
-    // variants, ANI) â€” RMDL + VG are the only outputs we keep.
-    //-----------------------------------------------------------------------
-    R5_RemoveIntermediateModelFiles(mdlPath);
-
-    //-----------------------------------------------------------------------
-    // Remove the now-empty gamedir\models\ directory tree
-    // (must happen AFTER the MDL is deleted above)
-    //-----------------------------------------------------------------------
+    FILE* rmdlOut = fopen(rmdlPath.c_str(), "wb");
+    if (!rmdlOut)
+        MdlError("Could not write RMDL '%s'\n", rmdlPath.c_str());
+    const size_t rmdlSize = s_pHdr->length;
+    const size_t written = fwrite(s_pBase, 1, rmdlSize, rmdlOut);
+    const int closeResult = fclose(rmdlOut);
+    if (written != rmdlSize || closeResult != 0)
+        MdlError("Incomplete RMDL output '%s'\n", rmdlPath.c_str());
+    printf("  [RMDL] Written: %s (%zu bytes)\n", rmdlPath.c_str(), rmdlSize);
+    if (g_parseable_completion_output)
     {
-        std::string modelsRoot = gamedirStr + "models";  // no trailing slash
-        std::string cleanDir;
-        {
-            size_t slash = phySrc.find_last_of("\\/");
-            cleanDir = (slash != std::string::npos) ? phySrc.substr(0, slash) : "";
-        }
-        while (!cleanDir.empty() &&
-               cleanDir.size() >= modelsRoot.size() &&
-               _strnicmp(cleanDir.c_str(), gamedirStr.c_str(), gamedirStr.size()) == 0)
-        {
-            if (!RemoveDirectoryA(cleanDir.c_str()))
-                break;  // directory not empty or already gone â€” stop
-            size_t slash = cleanDir.find_last_of("\\/");
-            if (slash == std::string::npos) break;
-            cleanDir = cleanDir.substr(0, slash);
-        }
+        char relativePath[MAX_PATH];
+        const char* gameRoot = getenv("VGAME");
+        const bool isRelative = gameRoot && V_MakeRelativePath(rmdlPath.c_str(), gameRoot, relativePath, sizeof(relativePath));
+        printf("\nOUTPUT MODEL: %s\n", isRelative ? relativePath : rmdlPath.c_str());
     }
+
+    delete[] s_pBase;
+    s_pBase = nullptr;
+    s_pData = nullptr;
+    s_pHdr = nullptr;
+    s_stringTable.clear();
 
     printf("[RMDL] Write complete.\n\n");
 }

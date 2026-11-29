@@ -1,4 +1,4 @@
-//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
+//========= Copyright Â© 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -20,6 +20,7 @@ enum
 	SPEWPERFSTATS_SPREADSHEET = 4,
 };
 
-void SpewPerfStats( studiohdr_t *pStudioHdr, const char *pFilename, unsigned int flags );
+struct ModelCompileBuffers;
+void SpewPerfStats( studiohdr_t *pStudioHdr, const char *pFilename, unsigned int flags, const ModelCompileBuffers *buffers = NULL );
 
 #endif // PERFSTATS_H

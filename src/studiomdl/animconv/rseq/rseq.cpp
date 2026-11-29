@@ -373,6 +373,8 @@ void WriteRSEQ_v7(temp::rig_t& rig, bool bSkipEvents) {
 
 			std::filesystem::create_directories(std::filesystem::path(seq.path).parent_path());
 			std::ofstream outRseq(seq.path, std::ios::out | std::ios::binary);
+			if (!outRseq)
+				throw std::runtime_error("Could not open sequence output: " + seq.path);
 
 			auto* v7RseqDesc = reinterpret_cast<anim::v7::mstudioseqdesc_t*>(pData);
 			stringTables.Add(v7RseqDesc, &v7RseqDesc->szlabelindex, seq.name);
@@ -801,6 +803,9 @@ void WriteRSEQ_v7(temp::rig_t& rig, bool bSkipEvents) {
 			pData = stringTables.Write(pData);
 			ALIGN4(pData);
 			outRseq.write(pBase, pData - pBase);
+			outRseq.close();
+			if (!outRseq)
+				throw std::runtime_error("Could not finish sequence output: " + seq.path);
 			stringTables.Init();
 			std::vector<char>().swap(buffer);
 			}));

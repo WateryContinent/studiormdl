@@ -1,5 +1,5 @@
 // animconv_wrapper.cpp
-// Implements R5_ConvertMDLAnimations() by delegating to the embedded
+// Implements R5_CompileAnimationAssets() by delegating to the embedded
 // R5-AnimConv source.  This translation unit intentionally does NOT include
 // any studiormdl or mathlib headers so that the R5-AnimConv types (Vector3,
 // Quaternion, Matrix3x4_t, ...) never collide with the Valve SDK types.
@@ -34,7 +34,7 @@ static bool IsSafeRelativeOutputPath(const std::string& path)
     return true;
 }
 
-void R5_ConvertMDLAnimations(const char* mdl_path,
+std::string R5_CompileAnimationAssets(char* mdl_data, int sz,
                               const char* game_root,
                               const char* rrig_override,
                               const char* rseq_override,
@@ -44,40 +44,18 @@ void R5_ConvertMDLAnimations(const char* mdl_path,
     _enable_no_entry = true; // suppress inline RePak printout; we write outjson.txt ourselves
 
     // ------------------------------------------------------------------
-    // Read the MDL file into memory
-    // ------------------------------------------------------------------
-    std::ifstream f(mdl_path, std::ios::binary | std::ios::ate);
-    if (!f.is_open()) {
-        printf("[animconv] ERROR: cannot open '%s'\n", mdl_path);
-        return;
-    }
-    std::streamsize sz = f.tellg();
-    f.seekg(0, std::ios::beg);
-    std::vector<char> buf(sz);
-    if (!f.read(buf.data(), sz)) {
-        printf("[animconv] ERROR: failed to read '%s'\n", mdl_path);
-        return;
-    }
-    f.close();
-
-    // ------------------------------------------------------------------
     // Detect MDL version (int32 at offset 4, right after the 'IDST' magic)
     // ------------------------------------------------------------------
     if (sz < 8) {
         printf("[animconv] ERROR: MDL file too small\n");
-        return;
+        return {};
     }
-    int mdl_version = *reinterpret_cast<int*>(buf.data() + 4);
+    int mdl_version = *reinterpret_cast<const int*>(mdl_data + 4);
 
     // ------------------------------------------------------------------
     // output_dir  = game content root (rrig/rseq go here, e.g. gamedir)
     // ------------------------------------------------------------------
-    std::filesystem::path mdl_fs_path(mdl_path);
-    std::string mdl_dir    = mdl_fs_path.parent_path().string();
-
-    // Use game_root as the base for rrig/rseq output.
-    // Fall back to the MDL's parent dir if game_root is null/empty.
-    std::string output_dir = (game_root && game_root[0]) ? game_root : mdl_dir;
+    std::string output_dir = game_root;
 
     // Strip any trailing slash/backslash so path concatenation is consistent.
     while (!output_dir.empty() && (output_dir.back() == '\\' || output_dir.back() == '/'))
@@ -89,6 +67,8 @@ void R5_ConvertMDLAnimations(const char* mdl_path,
 
     std::string rrig_ov = rrig_override ? rrig_override : "";
     std::string rseq_ov = rseq_override ? rseq_override : "";
+    // The MDL parsers expect Windows separators when appending the rig name.
+    std::replace(rrig_ov.begin(), rrig_ov.end(), '/', '\\');
 
     // ------------------------------------------------------------------
     // Parse MDL → temp::rig_t
@@ -98,27 +78,27 @@ void R5_ConvertMDLAnimations(const char* mdl_path,
     try {
         if (mdl_version == 49 || mdl_version == 54) {
             // v54 uses the same binary layout as v49 (only the version stamp changed)
-            ParseMDL_v49(buf.data(), rig, output_dir, rrig_ov, rseq_ov);
+            ParseMDL_v49(mdl_data, rig, output_dir, rrig_ov, rseq_ov);
         } else if (mdl_version == 53) {
-            ParseMDL_v53(buf.data(), rig, output_dir, rrig_ov, rseq_ov);
+            ParseMDL_v53(mdl_data, rig, output_dir, rrig_ov, rseq_ov);
         } else {
             printf("[animconv] WARNING: unrecognised MDL version %d, skipping\n",
                    mdl_version);
-            return;
+            return {};
         }
     } catch (const std::exception& e) {
         printf("[animconv] ERROR while parsing MDL: %s\n", e.what());
-        return;
+        return {};
     }
 
     if (!IsSafeRelativeOutputPath(rig.name)) {
         printf("[animconv] ERROR: rig path '%s' escapes the output directory\n", rig.name.c_str());
-        return;
+        return {};
     }
     for (const auto& seq : rig.sequences) {
         if (!IsSafeRelativeOutputPath(seq.name)) {
             printf("[animconv] ERROR: sequence path '%s' escapes the output directory\n", seq.name.c_str());
-            return;
+            return {};
         }
     }
 
@@ -129,7 +109,7 @@ void R5_ConvertMDLAnimations(const char* mdl_path,
         WriteRRIG_v8(output_dir, rig);
     } catch (const std::exception& e) {
         printf("[animconv] ERROR while writing RRIG: %s\n", e.what());
-        return;
+        return {};
     }
 
     // ------------------------------------------------------------------
@@ -139,7 +119,7 @@ void R5_ConvertMDLAnimations(const char* mdl_path,
         WriteRSEQ_v7(rig, /*bSkipEvents=*/false);
     } catch (const std::exception& e) {
         printf("[animconv] ERROR while writing RSEQ: %s\n", e.what());
-        return;
+        return {};
     }
 
     printf("[animconv] Conversion complete: %d sequence(s) written under '%s'\n",
@@ -157,7 +137,7 @@ void R5_ConvertMDLAnimations(const char* mdl_path,
     std::ofstream jsonFile(jsonPath, std::ios::out);
     if (!jsonFile.is_open()) {
         printf("[animconv] WARNING: could not write '%s'\n", jsonPath.c_str());
-        return;
+        return rig.name;
     }
 
     // Helper: normalise backslashes → forward slashes (RePak convention)
@@ -223,4 +203,5 @@ void R5_ConvertMDLAnimations(const char* mdl_path,
                    rsonPath.c_str());
         }
     }
+    return rig.name;
 }

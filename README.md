@@ -11,7 +11,7 @@
 
 ## Features
 - **RUI Meshes:** Allows for RUI Meshes to be compiled into models
-- **Complete Compilation:** Compiles straight to RMDL, VG and PHY (if applicable)
+- **Direct Compilation:** Writes RMDL, VG and optional PHY under `compiled/`. Geometry, collision and animation data stay in memory between compilation stages.
 - **Animation Conversion:** **StudioRMDL** can convert animations from the SMD into rseq and rig
 - **VMT/SKNP TEXTURES:** **StudioRMDL** can null the texture slots so it falls back to the old valve VMT system
 - **RUI DUMPING:** Included **Python** script that can dump RUI Meshes from RMDL's for use

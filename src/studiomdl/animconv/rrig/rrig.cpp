@@ -403,6 +403,8 @@ void WriteRRIG_v8(std::string output_dir, const temp::rig_t& rig) {
 	std::filesystem::path temp_model_dir = rig.name;
 	std::filesystem::create_directories(output_dir + "\\" + temp_model_dir.parent_path().string());
 	std::ofstream outRrig(output_dir + "\\" + rig.name, std::ios::out | std::ios::binary);
+	if (!outRrig)
+		throw std::runtime_error("Could not open rig output: " + rig.name);
 
 	stringTables.Add((char*)pRigHdr, &pRigHdr->sznameindex, rig.name);
 	stringTables.Add((char*)pRigHdr, &pRigHdr->surfacepropindex, rig.hdr.surfaceprop);
@@ -549,6 +551,9 @@ void WriteRRIG_v8(std::string output_dir, const temp::rig_t& rig) {
 	ALIGN4(pData);
 	pRigHdr->length = static_cast<uint32_t>(pData - pBase);
 	outRrig.write(pBase, pData - pBase);
+	outRrig.close();
+	if (!outRrig)
+		throw std::runtime_error("Could not finish rig output: " + rig.name);
 	std::vector<char>().swap(buffer);
 	stringTables.Init();
 }

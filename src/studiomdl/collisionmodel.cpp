@@ -22,6 +22,7 @@
 #include "vphysics/constraints.h"
 #include "collisionmodelsource.h"
 #include "collisionmodel.h"
+#include "compile_buffers.h"
 //#include "physics2collision.h"
 #include "cmdlib.h"
 #include "scriplib.h"
@@ -2546,33 +2547,25 @@ float TotalVolume( CPhysCollisionModel *pList )
 //			*pKeyName - key name
 //			outputData - type specific output data
 //-----------------------------------------------------------------------------
-void KeyWriteInt( FILE *fp, const char *pKeyName, int outputData )
+static void KeyWriteInt( CUtlBuffer &text, const char *pKeyName, int outputData )
 {
-	fprintf( fp, "\"%s\" \"%d\"\n", pKeyName, outputData );
+	text.Printf( "\"%s\" \"%d\"\n", pKeyName, outputData );
 }
 
-void KeyWriteIntPair( FILE *fp, const char *pKeyName, int outputData0, int outputData1 )
+static void KeyWriteIntPair( CUtlBuffer &text, const char *pKeyName, int outputData0, int outputData1 )
 {
-	fprintf( fp, "\"%s\" \"%d,%d\"\n", pKeyName, outputData0, outputData1 );
+	text.Printf( "\"%s\" \"%d,%d\"\n", pKeyName, outputData0, outputData1 );
 }
-void KeyWriteString( FILE *fp, const char *pKeyName, const char *outputData )
+static void KeyWriteString( CUtlBuffer &text, const char *pKeyName, const char *outputData )
 {
-	fprintf( fp, "\"%s\" \"%s\"\n", pKeyName, outputData );
-}
-
-void KeyWriteVector3( FILE *fp, const char *pKeyName, const Vector& outputData )
-{
-	fprintf( fp, "\"%s\" \"%f %f %f\"\n", pKeyName, outputData[0], outputData[1], outputData[2] );
+	text.Printf( "\"%s\" \"%s\"\n", pKeyName, outputData );
 }
 
-void KeyWriteQAngle( FILE *fp, const char *pKeyName, const QAngle& outputData )
-{
-	fprintf( fp, "\"%s\" \"%f %f %f\"\n", pKeyName, outputData[0], outputData[1], outputData[2] );
-}
 
-void KeyWriteFloat( FILE *fp, const char *pKeyName, float outputData )
+
+static void KeyWriteFloat( CUtlBuffer &text, const char *pKeyName, float outputData )
 {
-	fprintf( fp, "\"%s\" \"%f\"\n", pKeyName, outputData );
+	text.Printf( "\"%s\" \"%f\"\n", pKeyName, outputData );
 }
 
 
@@ -2739,7 +2732,7 @@ void CollisionModel_ExpandBBox( Vector &mins, Vector &maxs )
 		Vector collideMins, collideMaxs;
 
 		physcollision->CollideGetAABB( &collideMins, &collideMaxs, g_JointedModel.m_pCollisionList->m_pCollisionData, vec3_origin, vec3_angle );
-		
+
 		// add the 0.25 inch collision separation as well
 		const float radius = 0.25;
 		collideMins -= Vector(radius,radius,radius);
@@ -2758,210 +2751,153 @@ void CollisionModel_SetName( const char *pName )
 //-----------------------------------------------------------------------------
 // Purpose: Write out any data that's been saved in the globals
 //-----------------------------------------------------------------------------
-void CollisionModel_Write( long checkSum )
+void CollisionModel_Build( CollisionCompileData &collision )
 {
-//	Physics2Collision_Write();
+	CPhysCollisionModel *pPhys = g_JointedModel.m_pCollisionList;
+	if ( !pPhys )
+		return;
 
-	if ( g_JointedModel.m_pCollisionList )
+	float volume = TotalVolume( pPhys );
+	if ( volume <= 0 )
+		volume = 1;
+	if( !g_quiet )
 	{
-		CPhysCollisionModel *pPhys = g_JointedModel.m_pCollisionList;
-
-		char filename[512];
-
-		strcpy( filename, gamedir );
-//		if( *g_pPlatformName )
-//		{
-//			strcat( filename, "platform_" );
-//			strcat( filename, g_pPlatformName );
-//			strcat( filename, "/" );	
-//		}
-		strcat( filename, "models/" );	
-		strcat( filename, g_JointedModel.m_pOverrideName ? g_JointedModel.m_pOverrideName : g_outname );	
-
-		float volume = TotalVolume( pPhys );
-		if ( volume <= 0 )
-			volume = 1;
-		if( !g_quiet )
-		{
-			printf("Collision model volume %.2f in^3\n", volume );
-		}
-
-		Q_SetExtension( filename, ".phy", sizeof( filename ) );
-		CPlainAutoPtr< CP4File > spFile( g_p4factory->AccessFile( filename ) );
-		spFile->Edit();
-		FILE *fp = fopen( filename, "wb" );
-		if ( fp )
-		{
-			// write out the collision header (size is version)
-			phyheader_t header;
-			header.size = sizeof(header);
-			header.id = 0;
-			header.checkSum = checkSum;
-
-			header.solidCount = 0;
-			pPhys = g_JointedModel.m_pCollisionList;
-			while ( pPhys )
-			{
-				header.solidCount++;
-				pPhys = pPhys->m_pNext;
-			}
-
-			fwrite( &header, sizeof(header), 1, fp );
-
-			// Write out the binary physics collision data
-			pPhys = g_JointedModel.m_pCollisionList;
-			while ( pPhys )
-			{
-				int size = physcollision->CollideSize( pPhys->m_pCollisionData );
-				fwrite( &size, sizeof(int), 1, fp );
-				char *buf = (char *)malloc( size );
-				physcollision->CollideWrite( buf, pPhys->m_pCollisionData );
-				fwrite( buf, size, 1, fp );
-				free( buf );
-				pPhys = pPhys->m_pNext;
-			}
-
-			// write out the properties of each solid
-			int solidIndex = 0;
-			pPhys = g_JointedModel.m_pCollisionList;
-			while ( pPhys )
-			{
-				pPhys->m_mass = ((pPhys->m_volume * pPhys->m_massBias) / volume) * g_JointedModel.m_totalMass;
-				if ( pPhys->m_mass < 1.0 )
-					pPhys->m_mass = 1.0;
-
-				fprintf( fp, "solid {\n" );
-				KeyWriteInt( fp, "index", solidIndex );
-				KeyWriteString( fp, "name", pPhys->m_name );
-				if ( pPhys->m_parent )
-				{
-					KeyWriteString( fp, "parent", pPhys->m_parent );
-				}
-			
-				KeyWriteFloat( fp, "mass", pPhys->m_mass );
-				//KeyWriteFloat( fp, "volume", pPhys->m_volume );
-
-				char* pSurfaceProps = GetSurfaceProp( pPhys->m_name );
-
-				KeyWriteString( fp, "surfaceprop", pSurfaceProps );
-				KeyWriteFloat( fp, "damping", pPhys->m_damping );
-				KeyWriteFloat( fp, "rotdamping", pPhys->m_rotdamping );
-				
-				if ( pPhys->m_dragCoefficient != -1 )
-				{
-					KeyWriteFloat( fp, "drag", pPhys->m_dragCoefficient );
-				}
-				KeyWriteFloat( fp, "inertia", pPhys->m_inertia );
-				KeyWriteFloat( fp, "volume", pPhys->m_volume );
-				if ( pPhys->m_massBias != 1.0f )
-				{
-					KeyWriteFloat( fp, "massbias", pPhys->m_massBias );
-				}
-
-				fprintf( fp, "}\n" );
-				pPhys = pPhys->m_pNext;
-				solidIndex++;
-
-			}
-
-			// by default, write constraints from each limb to its parent
-			pPhys = g_JointedModel.m_pCollisionList;
-			while ( pPhys )
-			{
-				// check to see if bone collapse/remap has left this with parent pointing at itself
-				if ( pPhys->m_parent )
-				{
-					constraint_ragdollparams_t ragdoll;
-					BuildRagdollConstraint( pPhys, ragdoll );
-					if ( ragdoll.parentIndex != ragdoll.childIndex )
-					{
-						fprintf( fp, "ragdollconstraint {\n" );
-						KeyWriteInt( fp, "parent", ragdoll.parentIndex );
-						KeyWriteInt( fp, "child", ragdoll.childIndex );
-						KeyWriteFloat( fp, "xmin", ragdoll.axes[0].minRotation );
-						KeyWriteFloat( fp, "xmax", ragdoll.axes[0].maxRotation );
-						KeyWriteFloat( fp, "xfriction", ragdoll.axes[0].torque );
-						KeyWriteFloat( fp, "ymin", ragdoll.axes[1].minRotation );
-						KeyWriteFloat( fp, "ymax", ragdoll.axes[1].maxRotation );
-						KeyWriteFloat( fp, "yfriction", ragdoll.axes[1].torque );
-						KeyWriteFloat( fp, "zmin", ragdoll.axes[2].minRotation );
-						KeyWriteFloat( fp, "zmax", ragdoll.axes[2].maxRotation );
-						KeyWriteFloat( fp, "zfriction", ragdoll.axes[2].torque );
-						fprintf( fp, "}\n" );
-					}
-				}
-				pPhys = pPhys->m_pNext;
-
-			}
-			if ( g_JointedModel.m_noSelfCollisions )
-			{
-				fprintf(fp, "collisionrules {\n" );
-				KeyWriteInt( fp, "selfcollisions", 0 );
-				fprintf(fp, "}\n");
-			}
-			else if ( g_JointedModel.m_pCollisionPairs )
-			{
-				fprintf(fp, "collisionrules {\n" );
-				collisionpair_t *pPair = g_JointedModel.m_pCollisionPairs;
-				while ( pPair )
-				{
-					pPair->obj0 = g_JointedModel.CollisionIndex( pPair->pName0 );
-					pPair->obj1 = g_JointedModel.CollisionIndex( pPair->pName1 );
-					if ( pPair->obj0 >= 0 && pPair->obj1 >= 0 && pPair->obj0 != pPair->obj1 )
-					{
-						KeyWriteIntPair( fp, "collisionpair", pPair->obj0, pPair->obj1 );
-					}
-					else
-					{
-						MdlWarning("Invalid collision pair (%s, %s)\n", pPair->pName0, pPair->pName1 );
-					}
-					pPair = pPair->pNext;
-				}
-				fprintf(fp, "}\n");
-			}
-
-			if ( g_JointedModel.m_bHasAnimatedFriction == true )
-			{
-				fprintf( fp, "animatedfriction {\n" );
-				KeyWriteFloat( fp, "animfrictionmin", g_JointedModel.m_iMinAnimatedFriction );
-				KeyWriteFloat( fp, "animfrictionmax", g_JointedModel.m_iMaxAnimatedFriction );
-				KeyWriteFloat( fp, "animfrictiontimein", g_JointedModel.m_flFrictionTimeIn );
-				KeyWriteFloat( fp, "animfrictiontimeout", g_JointedModel.m_flFrictionTimeOut );
-				KeyWriteFloat( fp, "animfrictiontimehold", g_JointedModel.m_flFrictionTimeHold );
-				fprintf( fp, "}\n" );
-			}
-
-			// block that is only parsed by the editor
-			fprintf( fp, "editparams {\n" );
-			KeyWriteString( fp, "rootname", g_JointedModel.m_rootName );
-			KeyWriteFloat( fp, "totalmass", g_JointedModel.m_totalMass );
-			if ( g_JointedModel.m_allowConcave )
-			{
-				KeyWriteInt( fp, "concave", 1 );
-			}
-			for ( int k = 0; k < g_JointedModel.m_mergeList.Count(); k++ )
-			{
-				char buf[512];
-				Q_snprintf( buf, sizeof(buf), "%s,%s", g_JointedModel.m_mergeList[k].pParent, g_JointedModel.m_mergeList[k].pChild );
-				KeyWriteString( fp, "jointmerge", buf );
-			}
-
-			fprintf( fp, "}\n" );
-
-			char terminator = 0;
-			if ( g_JointedModel.m_textCommands.Count() )
-			{
-				fwrite( g_JointedModel.m_textCommands.Base(), g_JointedModel.m_textCommands.Count(), 1, fp );
-			}
-			fwrite( &terminator, sizeof(terminator), 1, fp );
-			fclose( fp );
-			spFile->Add();
-		}
-		else
-		{
-			MdlWarning("Error writing %s!!!\n", filename );
-		}
+		printf("Collision model volume %.2f in^3\n", volume );
 	}
+
+	CUtlBuffer text( 0, 0, CUtlBuffer::TEXT_BUFFER );
+	// write out the properties of each solid
+	int solidIndex = 0;
+	pPhys = g_JointedModel.m_pCollisionList;
+	while ( pPhys )
+	{
+		collision.solids.AddToTail( pPhys->m_pCollisionData );
+		pPhys->m_mass = ((pPhys->m_volume * pPhys->m_massBias) / volume) * g_JointedModel.m_totalMass;
+		if ( pPhys->m_mass < 1.0 )
+			pPhys->m_mass = 1.0;
+
+		text.Printf( "solid {\n" );
+		KeyWriteInt( text, "index", solidIndex );
+		KeyWriteString( text, "name", pPhys->m_name );
+		if ( pPhys->m_parent )
+		{
+			KeyWriteString( text, "parent", pPhys->m_parent );
+		}
+
+		KeyWriteFloat( text, "mass", pPhys->m_mass );
+		//KeyWriteFloat( text, "volume", pPhys->m_volume );
+
+		char* pSurfaceProps = GetSurfaceProp( pPhys->m_name );
+
+		KeyWriteString( text, "surfaceprop", pSurfaceProps );
+		KeyWriteFloat( text, "damping", pPhys->m_damping );
+		KeyWriteFloat( text, "rotdamping", pPhys->m_rotdamping );
+
+		if ( pPhys->m_dragCoefficient != -1 )
+		{
+			KeyWriteFloat( text, "drag", pPhys->m_dragCoefficient );
+		}
+		KeyWriteFloat( text, "inertia", pPhys->m_inertia );
+		KeyWriteFloat( text, "volume", pPhys->m_volume );
+		if ( pPhys->m_massBias != 1.0f )
+		{
+			KeyWriteFloat( text, "massbias", pPhys->m_massBias );
+		}
+
+		text.Printf( "}\n" );
+		pPhys = pPhys->m_pNext;
+		solidIndex++;
+
+	}
+
+	// by default, write constraints from each limb to its parent
+	pPhys = g_JointedModel.m_pCollisionList;
+	while ( pPhys )
+	{
+		// check to see if bone collapse/remap has left this with parent pointing at itself
+		if ( pPhys->m_parent )
+		{
+			constraint_ragdollparams_t ragdoll;
+			BuildRagdollConstraint( pPhys, ragdoll );
+			if ( ragdoll.parentIndex != ragdoll.childIndex )
+			{
+				text.Printf( "ragdollconstraint {\n" );
+				KeyWriteInt( text, "parent", ragdoll.parentIndex );
+				KeyWriteInt( text, "child", ragdoll.childIndex );
+				KeyWriteFloat( text, "xmin", ragdoll.axes[0].minRotation );
+				KeyWriteFloat( text, "xmax", ragdoll.axes[0].maxRotation );
+				KeyWriteFloat( text, "xfriction", ragdoll.axes[0].torque );
+				KeyWriteFloat( text, "ymin", ragdoll.axes[1].minRotation );
+				KeyWriteFloat( text, "ymax", ragdoll.axes[1].maxRotation );
+				KeyWriteFloat( text, "yfriction", ragdoll.axes[1].torque );
+				KeyWriteFloat( text, "zmin", ragdoll.axes[2].minRotation );
+				KeyWriteFloat( text, "zmax", ragdoll.axes[2].maxRotation );
+				KeyWriteFloat( text, "zfriction", ragdoll.axes[2].torque );
+				text.Printf( "}\n" );
+			}
+		}
+		pPhys = pPhys->m_pNext;
+
+	}
+	if ( g_JointedModel.m_noSelfCollisions )
+	{
+		text.Printf( "collisionrules {\n" );
+		KeyWriteInt( text, "selfcollisions", 0 );
+		text.Printf( "}\n");
+	}
+	else if ( g_JointedModel.m_pCollisionPairs )
+	{
+		text.Printf( "collisionrules {\n" );
+		collisionpair_t *pPair = g_JointedModel.m_pCollisionPairs;
+		while ( pPair )
+		{
+			pPair->obj0 = g_JointedModel.CollisionIndex( pPair->pName0 );
+			pPair->obj1 = g_JointedModel.CollisionIndex( pPair->pName1 );
+			if ( pPair->obj0 >= 0 && pPair->obj1 >= 0 && pPair->obj0 != pPair->obj1 )
+			{
+				KeyWriteIntPair( text, "collisionpair", pPair->obj0, pPair->obj1 );
+			}
+			else
+			{
+				MdlWarning("Invalid collision pair (%s, %s)\n", pPair->pName0, pPair->pName1 );
+			}
+			pPair = pPair->pNext;
+		}
+		text.Printf( "}\n");
+	}
+
+	if ( g_JointedModel.m_bHasAnimatedFriction == true )
+	{
+		text.Printf( "animatedfriction {\n" );
+		KeyWriteFloat( text, "animfrictionmin", g_JointedModel.m_iMinAnimatedFriction );
+		KeyWriteFloat( text, "animfrictionmax", g_JointedModel.m_iMaxAnimatedFriction );
+		KeyWriteFloat( text, "animfrictiontimein", g_JointedModel.m_flFrictionTimeIn );
+		KeyWriteFloat( text, "animfrictiontimeout", g_JointedModel.m_flFrictionTimeOut );
+		KeyWriteFloat( text, "animfrictiontimehold", g_JointedModel.m_flFrictionTimeHold );
+		text.Printf( "}\n" );
+	}
+
+	// block that is only parsed by the editor
+	text.Printf( "editparams {\n" );
+	KeyWriteString( text, "rootname", g_JointedModel.m_rootName );
+	KeyWriteFloat( text, "totalmass", g_JointedModel.m_totalMass );
+	if ( g_JointedModel.m_allowConcave )
+	{
+		KeyWriteInt( text, "concave", 1 );
+	}
+	for ( int k = 0; k < g_JointedModel.m_mergeList.Count(); k++ )
+	{
+		char buf[512];
+		Q_snprintf( buf, sizeof(buf), "%s,%s", g_JointedModel.m_mergeList[k].pParent, g_JointedModel.m_mergeList[k].pChild );
+		KeyWriteString( text, "jointmerge", buf );
+	}
+
+	text.Printf( "}\n" );
+
+	collision.keyValues.Put( text.Base(), text.TellPut() );
+	if ( g_JointedModel.m_textCommands.Count() )
+		collision.keyValues.Put( g_JointedModel.m_textCommands.Base(), g_JointedModel.m_textCommands.Count() );
+	collision.keyValues.PutChar( '\0' );
 }
 
 

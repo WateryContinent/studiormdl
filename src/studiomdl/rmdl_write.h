@@ -6,15 +6,12 @@
 
 #include "studio.h"
 
-// Write RMDL + VG files directly from the in-memory MDL header, bypassing
-// the disk-read roundtrip. VVD and VTX files (written by studiomdl's fixup
-// pass) are still read from disk and deleted afterwards, along with the MDL
-// file itself. The final outputs are only .rmdl and .vg.
-//
-//  pInMemMDL  - pointer to the finalized MDL v49 binary in memory (pStart/phdr)
-//  mdlFilePath - full path to the .mdl file that was just written; used to
-//                derive the VVD/VTX/RMDL/VG sibling paths and then deleted.
-void WriteRMDLFiles(const studiohdr_t* pInMemMDL, const char* mdlFilePath);
+struct ModelCompileBuffers;
+
+// Publish RMDL/VG and optional collision/animation assets from working data.
+// modelPath is a logical Source model path used to derive target asset names.
+void WriteRMDLFiles(studiohdr_t* model, ModelCompileBuffers& buffers, const char* modelPath);
+bool R5_HasRenderableMesh(const studiohdr_t* model);
 
 // Registers a .rui file to be embedded into the next WriteRMDLFiles() call.
 // Called by the $ruimeshfile QC command handler in studiomdl.cpp.

@@ -1,4 +1,4 @@
-//===== Copyright © 1996-2005, Valve Corporation, All rights reserved. ======//
+//===== Copyright Â© 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
@@ -13,6 +13,7 @@
 #include "cmdlib.h"
 #include "studiomdl.h"
 #include "perfstats.h"
+#include "compile_buffers.h"
 #include "tier1/tier1_logging.h"
 
 extern void MdlError( char const *pMsg, ... );
@@ -87,7 +88,26 @@ static void UpdateStudioRenderConfig( void )
 
 static CBufferedLoggingListener s_BufferedLoggingListener;
 
-void SpewPerfStats( studiohdr_t *pStudioHdr, const char *pFilename, unsigned int flags )
+static int LoadStatsBuffer( const CUtlBuffer *source, const char *filename, void **data )
+{
+	if ( !source )
+	{
+		if ( !FileExists( filename ) )
+			MdlError( "Could not open '%s'\n", filename );
+		return LoadFile( filename, data );
+	}
+
+	const int size = source->TellPut();
+	if ( !size )
+		MdlError( "Missing compiled geometry for '%s'\n", filename );
+	*data = malloc( size );
+	if ( !*data )
+		MdlError( "Could not allocate %d bytes for '%s'\n", size, filename );
+	memcpy( *data, source->Base(), size );
+	return size;
+}
+
+void SpewPerfStats( studiohdr_t *pStudioHdr, const char *pFilename, unsigned int flags, const ModelCompileBuffers *buffers )
 {
 	char							fileName[260];
 	vertexFileHeader_t				*pNewVvdHdr;
@@ -118,14 +138,7 @@ void SpewPerfStats( studiohdr_t *pStudioHdr, const char *pFilename, unsigned int
 	Q_StripExtension( pFilename, fileName, sizeof( fileName ) );
 	strcat( fileName, ".vvd" );
 
-	if (FileExists( fileName ))
-	{
-		vvdSize = LoadFile( fileName, (void**)&pVvdHdr );
-	}
-	else
-	{
-		MdlError( "Could not open '%s'\n", fileName );
-	}
+	vvdSize = LoadStatsBuffer( buffers ? &buffers->vertices : NULL, fileName, (void**)&pVvdHdr );
 
 	// validate header
 	if (pVvdHdr->id != MODEL_VERTEX_FILE_ID)
@@ -167,14 +180,9 @@ void SpewPerfStats( studiohdr_t *pStudioHdr, const char *pFilename, unsigned int
 		strcat( fileName, prefix[j] );
 
 		// persist the vtx data
-		if (FileExists(fileName))
-		{
-			LoadFile( fileName, (void**)&pVtxHdr );
-		}
-		else
-		{
-			MdlError( "Could not open '%s'\n", fileName );
-		}
+		const CUtlBuffer *indexBuffers[] = { buffers ? &buffers->dx90 : NULL,
+			buffers ? &buffers->dx80 : NULL, buffers ? &buffers->software : NULL };
+		LoadStatsBuffer( indexBuffers[j], fileName, (void**)&pVtxHdr );
 
 		// validate header
 		if (pVtxHdr->version != OPTIMIZED_MODEL_FILE_VERSION)
@@ -248,6 +256,8 @@ void SpewPerfStats( studiohdr_t *pStudioHdr, const char *pFilename, unsigned int
 		free(pVtxHdr);
 	}
 
+	pStudioHdr->SetVertexBase( NULL );
+	pStudioHdr->SetIndexBase( NULL );
 	if (pVvdHdr)
 		free(pVvdHdr);
 

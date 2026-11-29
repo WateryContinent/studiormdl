@@ -329,9 +329,6 @@ void TokenError( const char *fmt, ... )
 void MdlError( const char *fmt, ... )
 {
 	static char output[1024];
-	static char *knownExtensions[] = {".mdl", ".ani", ".phy", ".sw.vtx", ".dx80.vtx", ".dx90.vtx", ".vvd", ".rmdl"};
-	char		fileName[MAX_PATH];
-	char		baseName[MAX_PATH];
 	va_list		args;
 
 	if (g_quiet)
@@ -360,35 +357,8 @@ void MdlError( const char *fmt, ... )
 	va_start( args, fmt );
 	vprintf( fmt, args );
 
-	// delete premature files
-	// unforunately, content is built without verification
-	// ensuring that targets are not available, prevents check-in
-	if (g_bHasModelName)
-	{
-		if (g_quiet)
-		{
-			printf("\t");
-		}
-
-		// undescriptive errors in batch processes could be anonymous
-		printf("ERROR: Aborted Processing on '%s'\n", g_outname);
-
-		strcpy( fileName, gamedir );
-		strcat( fileName, "models/" );	
-		strcat( fileName, g_outname );
-		Q_FixSlashes( fileName );
-		Q_StripExtension( fileName, baseName, sizeof( baseName ) );
-
-		for (int i=0; i<ARRAYSIZE(knownExtensions); i++)
-		{
-			strcpy( fileName, baseName);
-			strcat( fileName, knownExtensions[i] );
-
-			// really need filesystem concept here
-//			g_pFileSystem->RemoveFile( fileName );
-			unlink( fileName );
-		}
-	}
+	if ( g_bHasModelName )
+		printf( "ERROR: Aborted Processing on '%s'\n", g_outname );
 
 	for ( int i = 0; i < g_pDataModel->NumFileIds(); ++i )
 	{

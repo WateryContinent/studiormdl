@@ -7,7 +7,7 @@
 //===========================================================================//
 
 //
-// write.c: writes a studio .mdl file
+// Builds model data and hands it to the RMDL writer.
 //
 
 #pragma warning( disable : 4244 )
@@ -30,6 +30,7 @@
 #include "collisionmodel.h"
 #include "physics2collision.h"
 #include "rmdl_write.h"
+#include "compile_buffers.h"
 #include "optimize.h"
 #include "studiobyteswap.h"
 #include "byteswap.h"
@@ -46,13 +47,12 @@ int totalframes = 0;
 float totalseconds = 0;
 extern int numcommandnodes;
 
-// WriteFile is the only externally visible function in this file.
 // pData points to the current location in an output buffer and pStart is
 // the beginning of the buffer.
 
-bool FixupToSortedLODVertexes( studiohdr_t *pStudioHdr );
-bool Clamp_RootLOD(  studiohdr_t *phdr );
-static void WriteAllSwappedFiles( const char *filename );
+static bool FinalizeLODVertices( studiohdr_t *model, ModelCompileBuffers &buffers );
+static bool ClampRootLOD( studiohdr_t *model, ModelCompileBuffers &buffers );
+static const vertexFileHeader_t *s_optimizationVertices;
 
 /*
 ============
@@ -90,11 +90,10 @@ void *kalloc( int num, int size )
 	int nMemSize = num * size;
 	k_memtotal += nMemSize;
 
-	// ensure memory alignment on maximum of ALIGN
-	nMemSize += 511;
-	void *ptr = malloc( nMemSize );
+	void *ptr = _aligned_malloc( nMemSize, 512 );
+	if ( !ptr )
+		MdlError( "Could not allocate %d bytes for model compilation.\n", nMemSize );
 	memset( ptr, 0, nMemSize );
-	ptr = (byte *)((int)((byte *)ptr + 511) & ~511);
 	return ptr;
 }
 
@@ -2340,10 +2339,8 @@ static void WriteBoneFlexDrivers( studiohdr2_t *pStudioHdr2 )
 //-----------------------------------------------------------------------------
 // Write the processed vertices
 //-----------------------------------------------------------------------------
-static void WriteVertices( studiohdr_t *phdr )
+static void BuildVertices( studiohdr_t *phdr, ModelCompileBuffers &buffers )
 {
-	char			fileName[MAX_PATH];
-	char			weightFileName[MAX_PATH];
 	byte			*pStart;
 	byte			*pData;
 	int				i;
@@ -2358,20 +2355,6 @@ static void WriteVertices( studiohdr_t *phdr )
 
 	if (!g_nummodelsbeforeLOD)
 		return;
-
-	strcpy( fileName, gamedir );
-//	if( *g_pPlatformName )
-//	{
-//		strcat( fileName, "platform_" );
-//		strcat( fileName, g_pPlatformName );
-//		strcat( fileName, "/" );	
-//	}
-	strcat( fileName, "models/" );	
-	strcat( fileName, g_outname );
-	Q_StripExtension( fileName, fileName, sizeof( fileName ) );
-	strcat( fileName, ".vvd" );
-	Q_StripExtension( fileName, weightFileName, sizeof( weightFileName ) );
-	strcat( weightFileName, ".r5weights" );
 
 	for ( i = 0; i < g_nummodelsbeforeLOD; ++i )
 	{
@@ -2554,14 +2537,11 @@ static void WriteVertices( studiohdr_t *phdr )
 		pExtraheader->m_totalbytes = (int)(pData - pExtraDataStart);
 	}
 
-	// fileHeader->length = pData - pStart;
-	{
-		CP4AutoEditAddFile autop4( fileName );
-		SaveFile( fileName, pStart, pData - pStart );
-	}
+	ModelCompileBuffers::Store( buffers.vertices, pStart, pData - pStart );
 	Assert( weightVertexIndex == weightVertexCount );
-	SaveFile( weightFileName, pWeightHeader,
+	ModelCompileBuffers::Store( buffers.weights, pWeightHeader,
 		sizeof( r5_weight_sidecar_header_t ) + weightVertexCount * sizeof( r5_weight_sidecar_record_t ) );
+	_aligned_free( pStart );
 	free( pWeightHeader );
 }
 
@@ -3427,53 +3407,25 @@ void EnsureFileDirectoryExists( const char *pFilename )
 
 void WriteModelFiles(void)
 {
-	FileHandle_t modelouthandle = 0;
-	FileHandle_t blockouthandle = 0;
-	CPlainAutoPtr< CP4File > spFileBlockOut, spFileModelOut;
-	int			total = 0;
-	int			i;
-	char		filename[260];
+	if ( g_bX360 )
+		MdlError( "Xbox 360 output is unsupported by the RMDL compiler.\n" );
+
+	ModelCompileBuffers buffers;
+	int total = 0;
+	int i;
+	char filename[260];
 	studiohdr_t *phdr;
-	studiohdr_t *pblockhdr = 0;
 
 	pStart = (byte *)kalloc( 1, FILEBUFFER );
-
 	pBlockData = NULL;
 	pBlockStart = NULL;
 
 	Q_StripExtension( g_outname, g_outname, sizeof( g_outname ) );
-		
-	if (g_animblocksize != 0)
+	if ( g_animblocksize != 0 )
 	{
-		// write the non-default g_sequence group data to separate files
-		sprintf( g_animblockname, "models/%s.ani", g_outname );
-
-		strcpy( filename, gamedir );
-		strcat( filename, g_animblockname );
-
-		if ( *g_szInternalName )
-		{
-			Q_StripExtension( g_szInternalName, g_szInternalName, sizeof( g_szInternalName ) );
-			sprintf( g_animblockname, "models/%s.ani", g_szInternalName );
-		}
-
-		EnsureFileDirectoryExists( filename );
-
-		if (!g_bVerifyOnly)
-		{
-			spFileBlockOut.Attach( g_p4factory->AccessFile( filename ) );
-			spFileBlockOut->Edit();
-			blockouthandle = SafeOpenWrite( filename );
-		}
-
-		pBlockStart = (byte *)kalloc( 1, FILEBUFFER );
-		pBlockData = pBlockStart;
-
-		pblockhdr = (studiohdr_t *)pBlockData;
-		pblockhdr->id = IDSTUDIOANIMGROUPHEADER;
-		pblockhdr->version = STUDIO_VERSION;
-
-		pBlockData += sizeof( *pblockhdr ); 
+		Msg( "Keeping animation tracks inline for RMDL compilation.\n" );
+		g_animblocksize = 0;
+		g_animblockname[0] = '\0';
 	}
 
 //
@@ -3499,27 +3451,7 @@ void WriteModelFiles(void)
 	strcat( filename, g_outname );	
 
 	
-	// Create the directory.
-	EnsureFileDirectoryExists( filename );
-
-
 	LoadPreexistingSequenceOrder( filename );
-
-
-	if ( g_parseable_completion_output )
-	{
-		char szRelativePath[260];
-		V_MakeRelativePath( filename, getenv("VGAME"), szRelativePath, sizeof(szRelativePath) );
-		printf("\nOUTPUT MODEL: %s\n", szRelativePath);
-	}
-
-	if (!g_bVerifyOnly)
-	{
-		spFileModelOut.Attach( g_p4factory->AccessFile( filename ) );
-		spFileModelOut->Edit();
-		modelouthandle = SafeOpenWrite (filename);
-	}
-
 	phdr->eyeposition = eyeposition;
 	phdr->illumposition = illumposition;
 
@@ -3621,10 +3553,11 @@ void WriteModelFiles(void)
 	}
 
 	if (g_bVerifyOnly)
+	{
+		_aligned_free( pStart );
+		pStart = pData = NULL;
 		return;
-
-	CollisionModel_Write( phdr->checksum );
-//	Physics2Collision_Write();
+	}
 
 	AssignMeshIDs( phdr );
 
@@ -3663,49 +3596,19 @@ void WriteModelFiles(void)
 	// optimizer can ask questions about the materials.
 	LoadMaterials( phdr );
 
-	SafeWrite( modelouthandle, pStart, phdr->length );
-
-	g_pFileSystem->Close(modelouthandle);
-	if ( spFileModelOut.IsValid() ) spFileModelOut->Add();
-
-	if (pBlockStart)
+	const bool hasMesh = R5_HasRenderableMesh( phdr );
+	if ( hasMesh )
 	{
-		pblockhdr->length = pBlockData - pBlockStart;
+		if ( g_bDumpGLViewFiles )
+			EnsureFileDirectoryExists( filename );
+		CollisionModel_Build( buffers.collision );
+		BuildVertices( phdr, buffers );
 
-		if ( g_bX360 )
-		{
-			// Before writing this .ani, write the byteswapped version
-			int outBaseSize = pblockhdr->length + BYTESWAP_ALIGNMENT_PADDING;
-			void *pOutBase = kalloc( 1, outBaseSize );
-			int finalSize = StudioByteSwap::ByteswapANI( phdr, pOutBase, outBaseSize, pBlockStart, pblockhdr->length );
-			if ( finalSize <= 0 )
-			{
-				MdlError("Aborted ANI byteswap on '%s':\n", g_animblockname);
-			}
-
-			char outname[ MAX_PATH ];
-			Q_StripExtension( g_animblockname, outname, sizeof( outname ) );
-			Q_strcat( outname, ".360.ani", sizeof( outname ) );
-			
-			{
-				CP4AutoEditAddFile autop4( outname );
-				SaveFile( outname, pOutBase, finalSize );
-			}
-		}
-
-		SafeWrite( blockouthandle, pBlockStart, pblockhdr->length );
-		g_pFileSystem->Close( blockouthandle );
-		if ( spFileBlockOut.IsValid() ) spFileBlockOut->Add();
-
-
-	}
-
-	if (phdr->numbodyparts != 0)
-	{
-		// vertices have become an external peer data store
-		// write now prior to impending vertex access from any further code
-		// vertex accessors hide shifting vertex data
-		WriteVertices( phdr );
+		// The optimizer mutates vertex weights through the SDK cache accessor.
+		// Keep that scratch storage separate from the vertices used for packing.
+		CUtlBuffer optimizationVertices;
+		ModelCompileBuffers::Store( optimizationVertices, buffers.vertices.Base(), buffers.vertices.TellPut() );
+		s_optimizationVertices = static_cast<const vertexFileHeader_t *>( optimizationVertices.Base() );
 
 	#ifdef _DEBUG
 		int bodyPartID;
@@ -3733,29 +3636,15 @@ void WriteModelFiles(void)
 		{
 			pBodyParts[i] = g_bodypart[i];
 		}
-		OptimizedModel::WriteOptimizedFiles( phdr, pBodyParts );
+		OptimizedModel::BuildIndexBuffers( phdr, pBodyParts, buffers );
+		s_optimizationVertices = NULL;
 		free( pBodyParts );
 
-		// now have external finalized vtx (windings) and vvd (vertexes)
-		// re-open files, sort vertexes, perform fixups, and rewrite
-		// purposely isolated as a post process for stability
-		if (!FixupToSortedLODVertexes( phdr ))
-		{
-			MdlError("Aborted vertex sort fixup on '%s':\n", filename);
-		}
+		if ( !FinalizeLODVertices( phdr, buffers ) )
+			MdlError( "Aborted vertex sort fixup on '%s':\n", g_outname );
 
-		if (!Clamp_RootLOD( phdr ))
-		{
-			MdlError("Aborted root lod shift '%s':\n", filename);
-		}
-	}
-
-	if ( g_bX360 )
-	{
-		// now all files have been finalized and fixed up.
-		// re-open the files once more and swap all little-endian 
-		// data to big-endian format to produce Xbox360 files.
-		WriteAllSwappedFiles( filename );
+		if ( !ClampRootLOD( phdr, buffers ) )
+			MdlError( "Aborted root LOD shift on '%s':\n", g_outname );
 	}
 
 	// NOTE!  If you don't want to go through the effort of loading studiorender for perf reasons,
@@ -3766,59 +3655,20 @@ void WriteModelFiles(void)
 	{
 		spewFlags |= SPEWPERFSTATS_SHOWPERF;
 	}
-	if( spewFlags )
-	{
-		SpewPerfStats( phdr, filename, spewFlags );
-	}
+	if ( hasMesh && spewFlags )
+		SpewPerfStats( phdr, filename, spewFlags, &buffers );
 
-	// Write RMDL v10 + VG directly from the in-memory MDL data.
-	// Intermediate .mdl/.vvd/.vtx files are deleted afterwards;
-	// the only outputs left on disk are .rmdl and .vg.
-	WriteRMDLFiles( phdr, filename );
+	WriteRMDLFiles( phdr, buffers, filename );
+	_aligned_free( phdr );
+	pStart = pData = NULL;
 }
 
 const vertexFileHeader_t * mstudiomodel_t::CacheVertexData( void * pModelData )
 {
-	static vertexFileHeader_t	*pVertexHdr;
-	char						filename[260];
-
 	Assert( pModelData == NULL );
-
-	if (pVertexHdr)
-	{
-		// studiomdl is a single model process, can simply persist data in static
-		goto hasData;
-	}
-
-	// load and persist the vertex file
-	strcpy( filename, gamedir );
-//	if( *g_pPlatformName )
-//	{
-//		strcat( filename, "platform_" );
-//		strcat( filename, g_pPlatformName );
-//		strcat( filename, "/" );	
-//	}
-	strcat( filename, "models/" );	
-	strcat( filename, g_outname );
-	Q_StripExtension( filename, filename, sizeof( filename ) );
-	strcat( filename, ".vvd" );
-
-	LoadFile(filename, (void**)&pVertexHdr);
-
-	// check id
-	if (pVertexHdr->id != MODEL_VERTEX_FILE_ID)
-	{
-		MdlError("Error Vertex File: '%s' (id %d should be %d)\n", filename, pVertexHdr->id, MODEL_VERTEX_FILE_ID);
-	}
-
-	// check version
-	if (pVertexHdr->version != MODEL_VERTEX_FILE_VERSION)
-	{
-		MdlError("Error Vertex File: '%s' (version %d should be %d)\n", filename, pVertexHdr->version, MODEL_VERTEX_FILE_VERSION);
-	}
-
-hasData:
-	return pVertexHdr;
+	if ( !s_optimizationVertices )
+		MdlError( "Vertex data requested outside model optimization.\n" );
+	return s_optimizationVertices;
 }
 
 typedef struct
@@ -4260,7 +4110,7 @@ bool BuildSortedVertexList(const studiohdr_t *pStudioHdr, const void *pVtxBuff, 
 // 
 // VVD files get vertexes remapped to a flat lod sorted order.
 //-----------------------------------------------------------------------------
-bool FixupVVDFile(const char *fileName,  const studiohdr_t *pStudioHdr, const void *pVtxBuff, const vertexPool_t *pVertexPools, int numVertexPools, const usedVertex_t *pVertexList, int numVertexes)
+static bool FinalizeVertexBuffer(ModelCompileBuffers &buffers, const studiohdr_t *pStudioHdr, const void *pVtxBuff, const vertexPool_t *pVertexPools, int numVertexPools, const usedVertex_t *pVertexList, int numVertexes)
 {
 	OptimizedModel::FileHeader_t	*pVtxHdr;
 	vertexFileHeader_t				*pFileHdr_old;
@@ -4286,13 +4136,13 @@ bool FixupVVDFile(const char *fileName,  const studiohdr_t *pStudioHdr, const vo
 	byte							*pTangentBase_old;
 	byte							*pExtraDataBase_old = NULL;
 	byte							*pExtraDataBase_new = NULL;
-	void							*pVvdBuff;
-	void							*pWeightBuff = NULL;
+
+	void *pWeightBuff = buffers.weights.Base();
 	r5_weight_sidecar_header_t		*pWeightHeader_old = NULL;
 	r5_weight_sidecar_header_t		*pWeightHeader_new = NULL;
 	r5_weight_sidecar_record_t		*pWeightRecords_old = NULL;
 	r5_weight_sidecar_record_t		*pWeightRecords_new = NULL;
-	char						weightFileName[MAX_PATH];
+
 	int							weightFileLength = 0;
 	int								i;
 	int								j;
@@ -4314,12 +4164,9 @@ bool FixupVVDFile(const char *fileName,  const studiohdr_t *pStudioHdr, const vo
 
 	pVtxHdr = (OptimizedModel::FileHeader_t*)pVtxBuff; 
 
-	LoadFile((char*)fileName, &pVvdBuff);
-	Q_StripExtension( fileName, weightFileName, sizeof( weightFileName ) );
-	strcat( weightFileName, ".r5weights" );
-	if ( FileExists( weightFileName ) )
+	if ( buffers.weights.TellPut() )
 	{
-		weightFileLength = LoadFile( weightFileName, &pWeightBuff );
+		weightFileLength = buffers.weights.TellPut();
 		pWeightHeader_old = (r5_weight_sidecar_header_t *)pWeightBuff;
 		if ( weightFileLength < (int)sizeof( *pWeightHeader_old ) ||
 			pWeightHeader_old->magic != R5_WEIGHT_SIDECAR_MAGIC ||
@@ -4327,9 +4174,7 @@ bool FixupVVDFile(const char *fileName,  const studiohdr_t *pStudioHdr, const vo
 			pWeightHeader_old->vertexCount != (uint32)numVertexes ||
 			weightFileLength < (int)( sizeof( *pWeightHeader_old ) + pWeightHeader_old->vertexCount * sizeof( r5_weight_sidecar_record_t ) ) )
 		{
-			MdlWarning( "Ignoring invalid R5 weight sidecar '%s'\n", weightFileName );
-			free( pWeightBuff );
-			pWeightBuff = NULL;
+			MdlWarning( "Ignoring invalid extended weights for '%s'\n", g_outname );
 			pWeightHeader_old = NULL;
 		}
 		else
@@ -4344,7 +4189,7 @@ bool FixupVVDFile(const char *fileName,  const studiohdr_t *pStudioHdr, const vo
 		}
 	}
 
-	pFileHdr_old = (vertexFileHeader_t*)pVvdBuff;
+	pFileHdr_old = (vertexFileHeader_t*)buffers.vertices.Base();
 	if (pFileHdr_old->numLODs != 1)
 	{
 		// file has wrong expected state
@@ -4573,19 +4418,13 @@ bool FixupVVDFile(const char *fileName,  const studiohdr_t *pStudioHdr, const vo
 		}
 	}
 
-	// pFileHdr_new->length =  pData_new-pStart_new;
-	{
-		CP4AutoEditAddFile autop4( fileName );
-		SaveFile((char*)fileName, pStart_new, pData_new-pStart_new);
-	}
+	ModelCompileBuffers::Store( buffers.vertices, pStart_new, pData_new-pStart_new );
 	if ( pWeightHeader_new )
 	{
-		SaveFile( weightFileName, pWeightHeader_new,
+		ModelCompileBuffers::Store( buffers.weights, pWeightHeader_new,
 			sizeof( *pWeightHeader_new ) + pWeightHeader_new->vertexCount * sizeof( r5_weight_sidecar_record_t ) );
 		free( pWeightHeader_new );
 	}
-	if ( pWeightBuff )
-		free( pWeightBuff );
 
 	free(pStart_base);
 	free(pFlatVertexes);
@@ -4600,7 +4439,7 @@ bool FixupVVDFile(const char *fileName,  const studiohdr_t *pStudioHdr, const vo
 // 
 // VTX files get their windings remapped.
 //-----------------------------------------------------------------------------
-bool FixupVTXFile(const char *fileName, const studiohdr_t *pStudioHdr, const vertexPool_t *pVertexPools, int numVertexPools, const usedVertex_t *pVertexList, int numVertexes)
+static bool RemapIndexBuffer(CUtlBuffer &indices, const studiohdr_t *pStudioHdr, const vertexPool_t *pVertexPools, int numVertexPools, const usedVertex_t *pVertexList, int numVertexes)
 {
 	OptimizedModel::FileHeader_t		*pVtxHdr;
 	OptimizedModel::BodyPartHeader_t	*pBodyPartHdr;
@@ -4615,12 +4454,9 @@ bool FixupVTXFile(const char *fileName, const studiohdr_t *pStudioHdr, const ver
 	mstudiomodel_t						*pStudioModel;
 	int									i,j,k,m,n;
 	int									poolStart;
-	int									VtxLen;
 	int									newMeshVertID;
-	void								*pVtxBuff;
 
-	VtxLen  = LoadFile((char*)fileName, &pVtxBuff);
-	pVtxHdr = (OptimizedModel::FileHeader_t*)pVtxBuff; 
+	pVtxHdr = (OptimizedModel::FileHeader_t*)indices.Base();
 
 	// iterate all lod's windings
 	poolStart = 0;
@@ -4675,14 +4511,6 @@ bool FixupVTXFile(const char *fileName, const studiohdr_t *pStudioHdr, const ver
 		}
 	}
 
-	// pVtxHdr->length = VtxLen;
-	{
-		CP4AutoEditAddFile autop4( fileName );
-		SaveFile((char*)fileName, pVtxBuff, VtxLen);
-	}
-
-	free(pVtxBuff);
-
 	return true;
 }
 
@@ -4691,7 +4519,7 @@ bool FixupVTXFile(const char *fileName, const studiohdr_t *pStudioHdr, const ver
 // 
 // MDL files get flexes/vertex/tangent data offsets fixed
 //-----------------------------------------------------------------------------
-bool FixupMDLFile(const char *fileName, studiohdr_t *pStudioHdr, const void *pVtxBuff, const vertexPool_t *pVertexPools, int numVertexPools, const usedVertex_t *pVertexList, int numVertexes)
+static bool FinalizeModelLODMetadata(studiohdr_t *pStudioHdr, const void *pVtxBuff, const vertexPool_t *pVertexPools, int numVertexPools, const usedVertex_t *pVertexList, int numVertexes)
 {
 	OptimizedModel::FileHeader_t	*pVtxHdr;
 	const lodMeshInfo_t				*pLodMeshInfo;
@@ -4777,135 +4605,38 @@ bool FixupMDLFile(const char *fileName, studiohdr_t *pStudioHdr, const void *pVt
 		}
 	}
 
-	// Reset any pointer values to zero before writing out final mdl.
-	// This allows better testing of the studiomdl tool -
-	// mdl files can be compared more easily from one run to another.
-	for (i = 0; i < pStudioHdr->numbodyparts; i++)
-	{
-		pStudioBodyPart = pStudioHdr->pBodypart(i);
-
-		for (j = 0; j < pStudioBodyPart->nummodels; j++)
-		{
-			pStudioModel = pStudioBodyPart->pModel(j);
-
-			for (m = 0; m < pStudioModel->nummeshes; m++)
-			{
-				pStudioMesh = pStudioModel->pMesh(m);
-			}
-		}
-	}
-	if (pStudioHdr->textureindex != 0)
-	{
-		for (int i = 0; i < pStudioHdr->numtextures; i++)
-		{
-			pStudioHdr->pTexture(i)->material = NULL;
-		}
-	}
-
-	// Clear vertex data
-
-	{
-		CP4AutoEditAddFile autop4( fileName );
-		SaveFile((char*)fileName, (void*)pStudioHdr, pStudioHdr->length);
-	}
-
-	// success
 	return true;
 }
 
-//-----------------------------------------------------------------------------
-// FixupToSortedLODVertexes
-// 
-// VVD files get vertexes fixed to a flat sorted order, ascending in lower detail lod usage
-// VTX files get their windings remapped to the sort.
-//-----------------------------------------------------------------------------
-bool FixupToSortedLODVertexes(studiohdr_t *pStudioHdr)
+// Sort geometry and apply the same remap to vertices, weights and strip indices.
+static bool FinalizeLODVertices( studiohdr_t *model, ModelCompileBuffers &buffers )
 {
-	char							filename[260];
-	char							tmpFileName[260];
-	void							*pVtxBuff;
-	usedVertex_t					*pVertexList;
-	vertexPool_t					*pVertexPools;
-	int								numVertexes;
-	int								numVertexPools;
-	int								VtxLen;
-	int								i;
-	
-	const char						*vtxPrefixes[] = { ".dx90.vtx", ".dx80.vtx", ".sw.vtx" };
-	const int						numPrefixes = ( g_gameinfo.bSupportsDX8 && !g_bFastBuild ) ? ARRAYSIZE( vtxPrefixes ) : 1;
-	const int						idxPrefixLodUsage = ( g_gameinfo.bSupportsDX8 && !g_bFastBuild ) ? 1 : 0;
-
-	strcpy( filename, gamedir );
-//	if( *g_pPlatformName )
-//	{
-//		strcat( filename, "platform_" );
-//		strcat( filename, g_pPlatformName );
-//		strcat( filename, "/" );	
-//	}
-	strcat( filename, "models/" );	
-	strcat( filename, g_outname );
-	Q_StripExtension( filename, filename, sizeof( filename ) );
-
-	// determine lod usage per vertex
-	// all vtx files enumerate model's lod verts, but differ in their mesh makeup
-	// use xxx.dx90.vtx to establish which vertexes are used by each lod
-	strcpy( tmpFileName, filename );
-	strcat( tmpFileName, vtxPrefixes[ idxPrefixLodUsage ] );
-	VtxLen = LoadFile( tmpFileName, &pVtxBuff );
-
-	// build the sorted vertex tables
-	if (!BuildSortedVertexList(pStudioHdr, pVtxBuff, &pVertexPools, &numVertexPools, &pVertexList, &numVertexes))
-	{
-		// data sync error
+	const void *lodUsage = buffers.dx80.TellPut() ? buffers.dx80.Base() : buffers.dx90.Base();
+	usedVertex_t *vertices = NULL;
+	vertexPool_t *pools = NULL;
+	int vertexCount = 0;
+	int poolCount = 0;
+	if ( !BuildSortedVertexList( model, lodUsage, &pools, &poolCount, &vertices, &vertexCount ) )
 		return false;
-	}
 
-	// fixup ???.vvd
-	strcpy( tmpFileName, filename );
-	strcat( tmpFileName, ".vvd" );
-	if (!FixupVVDFile(tmpFileName, pStudioHdr, pVtxBuff, pVertexPools, numVertexPools, pVertexList, numVertexes))
+	// Update model metadata before remapping the indices used for LOD usage.
+	bool success = FinalizeVertexBuffer( buffers, model, lodUsage, pools, poolCount, vertices, vertexCount ) &&
+		FinalizeModelLODMetadata( model, lodUsage, pools, poolCount, vertices, vertexCount );
+	CUtlBuffer *indexBuffers[] = { &buffers.dx90, &buffers.dx80, &buffers.software };
+	for ( int i = 0; success && i < ARRAYSIZE( indexBuffers ); ++i )
 	{
-		// data error
-		return false;
+		if ( indexBuffers[i]->TellPut() )
+			success = RemapIndexBuffer( *indexBuffers[i], model, pools, poolCount, vertices, vertexCount );
 	}
-
-	for ( i = 0; i < numPrefixes; i++ )
+	for ( int i = 0; i < poolCount; ++i )
 	{
-		// fixup ???.vtx
-		strcpy( tmpFileName, filename );
-		strcat( tmpFileName, vtxPrefixes[i] );
-		if (!FixupVTXFile(tmpFileName, pStudioHdr, pVertexPools, numVertexPools, pVertexList, numVertexes))
-		{
-			// data error
-			return false;
-		}
+		free( pools[i].pVertexList );
+		free( pools[i].pVertexMap );
 	}
-
-	// fixup ???.mdl
-	strcpy( tmpFileName, filename );
-	strcat( tmpFileName, ".mdl" );
-	if (!FixupMDLFile(tmpFileName, pStudioHdr, pVtxBuff, pVertexPools, numVertexPools, pVertexList, numVertexes))
-	{
-		// data error
-		return false;
-	}
-
-	// free the tables
-	for (i=0; i<numVertexPools; i++)
-	{
-		if (pVertexPools[i].pVertexList)
-			free(pVertexPools[i].pVertexList);
-		if (pVertexPools[i].pVertexMap)
-			free(pVertexPools[i].pVertexMap);
-	}
-	if (numVertexPools)
-		free(pVertexPools);
-	free(pVtxBuff);
-
-	// success
-	return true;
+	free( pools );
+	free( vertices );
+	return success;
 }
-
 
 byte IsByte( int val )
 {
@@ -4954,61 +4685,14 @@ unsigned short IsUShort( int val )
 }
 
 
-bool Clamp_MDL_LODS( const char *fileName, int rootLOD )
-{
-	studiohdr_t *pStudioHdr;
-	int			len;
-
-	len  = LoadFile((char*)fileName, (void **)&pStudioHdr);
-
-	Studio_SetRootLOD( pStudioHdr, rootLOD );
-
-#if 0
-	// shift down bone LOD masks
-	int iBone;
-	for ( iBone = 0; iBone < pStudioHdr->numbones; iBone++)
-	{
-		const mstudiobone_t *pBone = pStudioHdr->pBone( iBone );
-
-		int nLodID;
-		for ( nLodID = 0; nLodID < rootLOD; nLodID++)
-		{
-			int iLodMask = BONE_USED_BY_VERTEX_LOD0 << nLodID;
-
-			if (pBone->flags & (BONE_USED_BY_VERTEX_LOD0 << rootLOD))
-			{
-				pBone->flags = pBone->flags | iLodMask;
-			}
-			else
-			{
-				pBone->flags = pBone->flags & (~iLodMask);
-			}
-		}
-	}
-#endif
-
-	{
-		CP4AutoEditAddFile autop4( fileName );
-		SaveFile( (char *)fileName, pStudioHdr, len );
-	}
-
-	return true;
-}
-
-
-
-
-bool Clamp_VVD_LODS( const char *fileName, int rootLOD, bool bExtraData )
+static bool ClampVertexBuffer( ModelCompileBuffers &buffers, int rootLOD, bool bExtraData )
 {
 	vertexFileHeader_t *pTempVvdHdr;
 	r5_weight_sidecar_header_t *pWeightHeader = NULL;
 	r5_weight_sidecar_header_t *pNewWeightHeader = NULL;
 	r5_weight_sidecar_record_t *pWeightRecords = NULL;
 	r5_weight_sidecar_record_t *pNewWeightRecords = NULL;
-	char weightFileName[MAX_PATH];
-	int			len;
-
-	len  = LoadFile((char*)fileName, (void **)&pTempVvdHdr);
+	pTempVvdHdr = (vertexFileHeader_t*)buffers.vertices.Base();
 
 	int newLength = Studio_VertexDataSize( pTempVvdHdr, rootLOD, true, bExtraData );
 
@@ -5018,21 +4702,12 @@ bool Clamp_VVD_LODS( const char *fileName, int rootLOD, bool bExtraData )
 
 	Studio_LoadVertexes( pTempVvdHdr, pNewVvdHdr, rootLOD, true, bExtraData );
 
-	// pNewVvdHdr->length = newLength;
-
-	{
-		CP4AutoEditAddFile autop4( fileName );
-		SaveFile( (char *)fileName, pNewVvdHdr, newLength );
-	}
-
 	// Mirror Studio_LoadVertexes for the extended-weight sidecar. The regular
 	// VVD keeps only three influences, so this is what keeps the full R5 set in
 	// the same vertex order after a non-zero root LOD is selected.
-	Q_StripExtension( fileName, weightFileName, sizeof( weightFileName ) );
-	strcat( weightFileName, ".r5weights" );
-	int weightFileLength = 0;
-	if ( FileExists( weightFileName ) &&
-		( weightFileLength = LoadFile( weightFileName, (void **)&pWeightHeader ) ) >= (int)sizeof( *pWeightHeader ) &&
+	const int weightFileLength = buffers.weights.TellPut();
+	pWeightHeader = (r5_weight_sidecar_header_t*)buffers.weights.Base();
+	if ( weightFileLength >= (int)sizeof( *pWeightHeader ) &&
 		pWeightHeader->magic == R5_WEIGHT_SIDECAR_MAGIC &&
 		pWeightHeader->version == R5_WEIGHT_SIDECAR_VERSION &&
 		pWeightHeader->vertexCount == (uint32)pTempVvdHdr->numLODVertexes[0] &&
@@ -5067,27 +4742,25 @@ bool Clamp_VVD_LODS( const char *fileName, int rootLOD, bool bExtraData )
 			Assert( target == newVertexCount );
 		}
 
-		SaveFile( weightFileName, pNewWeightHeader,
+		ModelCompileBuffers::Store( buffers.weights, pNewWeightHeader,
 			sizeof( *pNewWeightHeader ) + newVertexCount * sizeof( r5_weight_sidecar_record_t ) );
 		free( pNewWeightHeader );
 	}
-	if ( pWeightHeader )
-		free( pWeightHeader );
+	ModelCompileBuffers::Store( buffers.vertices, pNewVvdHdr, newLength );
+	free( pNewVvdHdr );
 
 	return true;
 }
 
 
-bool Clamp_VTX_LODS( const char *fileName, int rootLOD, studiohdr_t *pStudioHdr )
+static bool ClampIndexBuffer( CUtlBuffer &indices, int rootLOD, studiohdr_t *pStudioHdr )
 {
 	int i, j, k, m, n;
 	int nLodID;
 	int size;
 
 	OptimizedModel::FileHeader_t *pVtxHdr;
-	int			len;
-
-	len  = LoadFile((char*)fileName, (void **)&pVtxHdr);
+	pVtxHdr = (OptimizedModel::FileHeader_t*)indices.Base();
 
 	OptimizedModel::FileHeader_t *pNewVtxHdr = (OptimizedModel::FileHeader_t *)calloc( FILEBUFFER, 1 );
 
@@ -5292,15 +4965,7 @@ bool Clamp_VTX_LODS( const char *fileName, int rootLOD, studiohdr_t *pStudioHdr 
 	}
 
 	int newLen = pData - (byte *)pNewVtxHdr;
-	// printf("len %d : %d\n", len, newLen );
-
-	// pNewVtxHdr->length = newLen;
-
-	{
-		CP4AutoEditAddFile autop4( fileName );
-		SaveFile( (char *)fileName, pNewVtxHdr, newLen );
-	}
-
+	ModelCompileBuffers::Store( indices, pNewVtxHdr, newLen );
 	free( pNewVtxHdr );
 
 	return true;
@@ -5309,133 +4974,24 @@ bool Clamp_VTX_LODS( const char *fileName, int rootLOD, studiohdr_t *pStudioHdr 
 
 
 
-bool Clamp_RootLOD( studiohdr_t *phdr )
+static bool ClampRootLOD( studiohdr_t *model, ModelCompileBuffers &buffers )
 {
-	char	filename[260];
-	char	tmpFileName[260];
-	int		i;
-	
-	const char		*vtxPrefixes[] = { ".dx90.vtx", ".dx80.vtx", ".sw.vtx" };
-	const int		numPrefixes = ( g_gameinfo.bSupportsDX8 && !g_bFastBuild ) ? ARRAYSIZE( vtxPrefixes ) : 1;
-	bool			bExtraData = (phdr->flags & STUDIOHDR_FLAGS_EXTRA_VERTEX_DATA) != 0;
-
-	int rootLOD = g_minLod;
-
-	if (rootLOD > g_ScriptLODs.Count() - 1)
-	{
-		rootLOD = g_ScriptLODs.Count() -1;
-	}
-
-	if (rootLOD == 0)
-	{
+	int rootLOD = MIN( g_minLod, g_ScriptLODs.Count() - 1 );
+	if ( model->numAllowedRootLODs > 0 )
+		rootLOD = MIN( rootLOD, model->numAllowedRootLODs - 1 );
+	if ( rootLOD <= 0 )
 		return true;
-	}
 
-	strcpy( filename, gamedir );
-	strcat( filename, "models/" );	
-	strcat( filename, g_outname );
-	Q_StripExtension( filename, filename, sizeof( filename ) );
+	const bool hasExtraData = (model->flags & STUDIOHDR_FLAGS_EXTRA_VERTEX_DATA) != 0;
+	if ( !ClampVertexBuffer( buffers, rootLOD, hasExtraData ) )
+		return false;
 
-	// shift the files so that g_minLod is the root LOD
-	strcpy( tmpFileName, filename );
-	strcat( tmpFileName, ".mdl" );
-	Clamp_MDL_LODS( tmpFileName, rootLOD );
-
-	strcpy( tmpFileName, filename );
-	strcat( tmpFileName, ".vvd" );
-	Clamp_VVD_LODS( tmpFileName, rootLOD, bExtraData );
-
-	for ( i = 0; i < numPrefixes; i++ )
+	CUtlBuffer *indexBuffers[] = { &buffers.dx90, &buffers.dx80, &buffers.software };
+	for ( int i = 0; i < ARRAYSIZE( indexBuffers ); ++i )
 	{
-		// fixup ???.vtx
-		strcpy( tmpFileName, filename );
-		strcat( tmpFileName, vtxPrefixes[i] );
-		Clamp_VTX_LODS( tmpFileName, rootLOD, phdr );
+		if ( indexBuffers[i]->TellPut() && !ClampIndexBuffer( *indexBuffers[i], rootLOD, model ) )
+			return false;
 	}
-
+	Studio_SetRootLOD( model, rootLOD );
 	return true;
-}
-
-
-//----------------------------------------------------------------------
-// For a particular .qc, converts all studiomdl generated files to big-endian format.
-//----------------------------------------------------------------------
-void WriteSwappedFile( char *srcname, char *outname, int(*pfnSwapFunc)(void*, int, const void*, int)  )
-{
-	if ( FileExists( srcname ) )
-	{
-		void *pFileBase = NULL;
-		int fileSize = LoadFile( srcname, &pFileBase );
-		int paddedSize = fileSize + BYTESWAP_ALIGNMENT_PADDING;
-
-		void *pOutBase = malloc( paddedSize );
-
-		int bytes = pfnSwapFunc( pOutBase, paddedSize, pFileBase, fileSize );
-
-		if ( bytes != 0 )
-		{
-			CP4AutoEditAddFile autop4( outname );
-			SaveFile( outname, pOutBase, bytes );
-		}
-
-		free(pOutBase);
-		free(pFileBase);
-
-		if ( bytes == 0 )
-		{
-			MdlError( "Aborted byteswap on '%s':\n", srcname );
-		}
-	}
-}
-
-//----------------------------------------------------------------------
-// For a particular .qc, converts all studiomdl generated files to big-endian format.
-//----------------------------------------------------------------------
-void WriteAllSwappedFiles( const char *filename )
-{
-	char srcname[ MAX_PATH ];
-	char outname[ MAX_PATH ];
-
-	extern IPhysicsCollision *physcollision;
-	if ( physcollision )
-	{
-		StudioByteSwap::SetCollisionInterface( physcollision );
-	}
-
-	// Convert PHY
-	Q_StripExtension( filename, srcname, sizeof( srcname ) );
-	Q_strncpy( outname, srcname, sizeof( outname ) );
-
-	Q_strcat( srcname, ".phy", sizeof( srcname ) );
-	Q_strcat( outname, ".360.phy", sizeof( outname ) );
-
-	WriteSwappedFile( srcname, outname, StudioByteSwap::ByteswapPHY );
-
-	// Convert VVD
-	Q_StripExtension( filename, srcname, sizeof( srcname ) );
-	Q_strncpy( outname, srcname, sizeof( outname ) );
-
-	Q_strcat( srcname, ".vvd", sizeof( srcname ) );
-	Q_strcat( outname, ".360.vvd", sizeof( outname ) );
-
-	WriteSwappedFile( srcname, outname, StudioByteSwap::ByteswapVVD );
-
-	// Convert VTX
-	Q_StripExtension( filename, srcname, sizeof( srcname ) );
-	Q_StripExtension( srcname, srcname, sizeof( srcname ) );
-	Q_strncpy( outname, srcname, sizeof( outname ) );
-
-	Q_strcat( srcname, ".dx90.vtx", sizeof( srcname ) );
-	Q_strcat( outname, ".360.vtx", sizeof( outname ) );
-
-	WriteSwappedFile( srcname, outname, StudioByteSwap::ByteswapVTX );
-
-	// Convert MDL
-	Q_StripExtension( filename, srcname, sizeof( srcname ) );
-	Q_strncpy( outname, srcname, sizeof( outname ) );
-
-	Q_strcat( srcname, ".mdl", sizeof( srcname ) );
-	Q_strcat( outname, ".360.mdl", sizeof( outname ) );
-
-	WriteSwappedFile( srcname, outname, StudioByteSwap::ByteswapMDL );
 }

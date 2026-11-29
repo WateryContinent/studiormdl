@@ -1,4 +1,4 @@
-//===== Copyright © 1996-2005, Valve Corporation, All rights reserved. ======//
+//===== Copyright Â© 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
@@ -32,7 +32,8 @@ void LoadCollisionText( const char *pszCollisionText );
 // execute after simplification, before writing
 void CollisionModel_Build( void );
 // execute during writing
-extern void CollisionModel_Write( long checkSum );
+struct CollisionCompileData;
+extern void CollisionModel_Build( CollisionCompileData &collision );
 extern void CollisionModel_SetName( const char *pName );
 
 void CollisionModel_ExpandBBox( Vector &mins, Vector &maxs );
