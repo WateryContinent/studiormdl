@@ -233,7 +233,7 @@ void ParseRSEQ_v11(std::string in_dir, temp::rig_t& rig) {
 		seq.path = out_dir;
 		seq.flags = pSeqDesc->flags;
 		seq.activityname = activityname;
-		seq.activity = pSeqDesc->activity;
+		seq.activity = pSeqDesc->activity == 0xffff ? -1 : pSeqDesc->activity;
 		seq.actweight = pSeqDesc->actweight;
 		seq.bbmin = pSeqDesc->bbmin;
 		seq.bbmax = pSeqDesc->bbmax;

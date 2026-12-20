@@ -367,13 +367,15 @@ void ParseEvent_v11(r5::anim::v11::mstudioseqdesc_t* pSeqDesc, temp::Sequence& s
 		for (int i = 0; i < pSeqDesc->numevents; i++) {
 			temp::seqevent_t event{};
 			auto* pEvents = reinterpret_cast<r5::anim::v11::mstudioevent_t*>((char*)pSeqDesc + OFFSET(pSeqDesc->eventindex));
-			if (pEvents[i].szeventindex == 0) continue;
-
-			event.name = STRING_FROM_IDX(&pEvents[i], OFFSET(pEvents[i].szeventindex));
+            if (pEvents[i].szeventindex)
+                event.name = STRING_FROM_IDX(&pEvents[i], OFFSET(pEvents[i].szeventindex));
 			event.cycle = pEvents[i].cycle;
 			event.event = pEvents[i].event;
 			event.type = pEvents[i].type;
-			event.options = STRING_FROM_IDX(&pEvents[i], OFFSET(pEvents[i].optionsindex));
+            if (pEvents[i].optionsindex)
+                event.options = STRING_FROM_IDX(&pEvents[i], OFFSET(pEvents[i].optionsindex));
+            if (event.options.size() >= 256)
+                PRINTANDTHROW(seq.name, "Event options exceed the native v7 field");
 			seq.events.push_back(event);
 		}
 	}
@@ -418,6 +420,12 @@ void ParseWeightList(r5::anim::v10::mstudioseqdesc_t* pSeqDesc, temp::Sequence& 
 }
 
 void ParseWeightList(r5::anim::v11::mstudioseqdesc_t* pSeqDesc, temp::Sequence& seq) {
+    if (pSeqDesc->weightlistindex == 1) {
+        std::fill(seq.weightlist.begin(), seq.weightlist.end(), 0.0f);
+        return;
+    }
+    if (pSeqDesc->weightlistindex == 5)
+        PRINTANDTHROW(seq.name, "Unknown static weight-list preset 5");
 	if (pSeqDesc->weightlistindex && pSeqDesc->weightlistindex != 1 && pSeqDesc->weightlistindex != 3 && pSeqDesc->weightlistindex != 5) {
 		auto* pWeightList = reinterpret_cast<float*>((char*)pSeqDesc + OFFSET(pSeqDesc->weightlistindex));
 		for (int i = 0; i < seq.weightlist.size(); i++) {
@@ -434,7 +442,7 @@ void ParseActMod_v10(const r5::anim::v10::mstudioseqdesc_t* pSeqDesc, temp::Sequ
 		for (int i = 0; i < pSeqDesc->numactivitymodifiers; i++) {
 			temp::actmod_t actmod{};
 			actmod.name = STRING_FROM_IDX(&pActMod[i], pActMod[i].sznameindex);
-			actmod.negate = pActMod->negate;
+            actmod.negate = pActMod[i].negate;
 			seq.actmods.push_back(actmod);
 		}
 	}
@@ -446,7 +454,7 @@ void ParseActMod_v11(const r5::anim::v11::mstudioseqdesc_t* pSeqDesc, temp::Sequ
 		for (int i = 0; i < pSeqDesc->numactivitymodifiers; i++) {
 			temp::actmod_t actmod{};
 			actmod.name = STRING_FROM_IDX(&pActMod[i], OFFSET(pActMod[i].sznameindex));
-			actmod.negate = pActMod->negate;
+            actmod.negate = pActMod[i].negate;
 			seq.actmods.push_back(actmod);
 		}
 	}
@@ -516,6 +524,20 @@ void RLE::ParseIkrules_v10(const r5::anim::v10::mstudioanimdesc_t* pAnimDesc, te
 template<typename T>
 void RLE::ParseIkrules_v12(const T* pAnimDesc, temp::animdesc_t& anim) {
 	if (nullptr == pAnimDesc) PRINTANDTHROW(anim.name, "pAnimDesc is null");
+
+    // Retail's tagged values refer to shared release rules, not file offsets.
+    if (pAnimDesc->ikruleindex == 3 || pAnimDesc->ikruleindex == 5) {
+        const int count = pAnimDesc->ikruleindex == 3 ? 1 : 2;
+        if (pAnimDesc->numikrules != count)
+            PRINTANDTHROW(anim.name, "Static IK preset count mismatch");
+        for (int chain = 0; chain < count; ++chain) {
+            temp::ikrule_t rule{};
+            rule.index = rule.chain = rule.slot = chain;
+            rule.height = rule.radius = rule.endHeight = 0.0f;
+            anim.ikrules.push_back(rule);
+        }
+        return;
+    }
 
 	// ikrules
 	if (pAnimDesc->numikrules && pAnimDesc->ikruleindex != 3 && pAnimDesc->ikruleindex != 5) {

@@ -934,12 +934,13 @@ namespace r5 {
 
 			struct mstudioautolayer_t{
 				uint64_t guidSequence;
-				int iPose;
-				int flags;
+                int16_t iPose;
+                uint16_t flags;
 				float start;
 				float peak;	
 				float tail;
 				float end;
+                uint32_t reserved;
 			};
 
 			struct mstudioactivitymodifier_t{

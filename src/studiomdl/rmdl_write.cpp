@@ -34,6 +34,7 @@
 
 // BVH4 collision mesh
 #include "rmdl_bvh.h"
+#include "rmdl_physics.h"
 
 #pragma warning(disable: 4996) // strcpy/sprintf safety
 #pragma warning(disable: 4244) // float/int conversions
@@ -1039,7 +1040,7 @@ static bool R5_HasExtendedWeights(const std::vector<r5_weight_sidecar_record_t>&
     return false;
 }
 
-static void R5_SetupBoneStates(r5_VGBuilder& b, const r5_vertexFileHeader_t* pVVD,
+static void R5_SetupBoneStates(r5_VGBuilder& b, int numBones, const r5_vertexFileHeader_t* pVVD,
     const std::vector<r5_weight_sidecar_record_t>& sidecarWeights)
 {
     b.boneMap.clear();
@@ -1050,7 +1051,10 @@ static void R5_SetupBoneStates(r5_VGBuilder& b, const r5_vertexFileHeader_t* pVV
         const r5_WeightSet_t weights = R5_GetWeightSet(pVVD, vi, sidecarWeights);
         for (int bi = 0; bi < weights.count; ++bi)
         {
-            uint8_t bone = weights.bone[bi];
+            const uint8_t bone = weights.bone[bi];
+            if (bone >= numBones)
+                MdlError("VG vertex %d references bone %d outside the %d-bone skeleton\n", vi, bone, numBones);
+
             if (!b.boneMap.count(bone))
             {
                 b.boneMap.insert({ bone, (uint8_t)b.boneStates.size() });
@@ -1068,8 +1072,10 @@ static uint16_t R5_PackExtendedWeight(float value)
 
 static uint8_t R5_RemapBone(const r5_VGBuilder& b, uint8_t bone)
 {
-    std::map<uint8_t, uint8_t>::const_iterator it = b.boneMap.find(bone);
-    return it != b.boneMap.end() ? it->second : bone;
+    const auto it = b.boneMap.find(bone);
+    if (it == b.boneMap.end())
+        MdlError("VG bone %d is missing from the skinning palette\n", bone);
+    return it->second;
 }
 
 // The RMDL v54 extended layout stores the first influence inline, the final
@@ -1212,9 +1218,11 @@ static bool R5_BuildVGData(r5_VGBuilder& b,
     b.defaultFlags |= VG_VERTEX_HAS_UNK2;
     b.defaultFlags |= VG_VERTEX_HAS_UV1;
 
-    // Bone states
-    if (pHdr->numbones > 2)
-        R5_SetupBoneStates(b, pVVD, sidecarWeights);
+    // Packed skinning indices address the palette even on a two-bone prop
+    // where every vertex uses the child (palette slot 0 maps to bone 1).
+    const bool skinned = pHdr->numbones > 1;
+    if (skinned)
+        R5_SetupBoneStates(b, pHdr->numbones, pVVD, sidecarWeights);
 
     b.usesExtendedWeights = R5_HasExtendedWeights(sidecarWeights);
 
@@ -1273,7 +1281,7 @@ static bool R5_BuildVGData(r5_VGBuilder& b,
                     newMesh.flags       = b.defaultFlags;
 
                     // Bone weight flags
-                    if (pHdr->numbones > 1)
+                    if (skinned)
                     {
                         newMesh.extraBoneWeightOffset = (int32_t)(b.extraWeights.size() * sizeof(r5_vg_ExtraBoneWeight_t));
                         newMesh.legacyWeightOffset    = (int32_t)b.legacyWeights.size();
@@ -1286,6 +1294,7 @@ static bool R5_BuildVGData(r5_VGBuilder& b,
                     // One strip per mesh
                     r5_vg_StripHeader_t hwStrip{};
                     hwStrip.flags = 0x1; // TRILIST
+                    hwStrip.numBones = 1;
 
                     newMesh.stripCount = 1;
 
@@ -1300,8 +1309,6 @@ static bool R5_BuildVGData(r5_VGBuilder& b,
 
                         hwStrip.numIndices += pVtxSG->numIndices;
                         hwStrip.numVerts   += pVtxSG->numVerts;
-                        if (pVtxSG->numStrips > 0)
-                            hwStrip.numBones += pVtxSG->pStrip(0)->numBones;
 
                         // Process vertices
                         for (int vi = 0; vi < pVtxSG->numVerts; vi++)
@@ -1309,11 +1316,10 @@ static bool R5_BuildVGData(r5_VGBuilder& b,
                             const OptimizedModel::Vertex_t* pVtxVert = pVtxSG->pVertex(vi);
                             int vvdIdx = localVertOffset + pVtxVert->origMeshVertID;
 
-                            if (vvdIdx >= (int)lodVerts.size())
+                            if (vvdIdx < 0 || vvdIdx >= (int)lodVerts.size())
                             {
-                                printf("  [VG] WARNING: vvdIdx %d out of range (max %d) in LOD %d mesh %d, clamping\n",
-                                    vvdIdx, (int)lodVerts.size() - 1, lodIdx, meshIdx);
-                                vvdIdx = (int)lodVerts.size() - 1;
+                                MdlError("VG vertex %d outside the %d-vertex LOD %d pool in mesh %d\n",
+                                    vvdIdx, (int)lodVerts.size(), lodIdx, meshIdx);
                             }
 
                             const r5_mstudiovertex_t* pVVDVert = lodVerts[vvdIdx];
@@ -1332,11 +1338,15 @@ static bool R5_BuildVGData(r5_VGBuilder& b,
                                 // stored per raw VVD vertex, so look them up by that index.
                                 const int rawVertexIndex = (int)(pVVDVert - pVVD->GetVertexData(0));
                                 const r5_WeightSet_t weights = R5_GetWeightSet(pVVD, rawVertexIndex, sidecarWeights);
+                                // Native strips select the vertex influence count,
+                                // not the sum of Source hardware palette sizes.
+                                hwStrip.numBones = (short)(std::max)((int)hwStrip.numBones, weights.count);
                                 if (b.usesExtendedWeights)
                                 {
                                     const size_t meshExtraWeightIndex = b.extraWeights.size() -
                                         (size_t)newMesh.extraBoneWeightOffset / sizeof(r5_vg_ExtraBoneWeight_t);
-                                    Assert(meshExtraWeightIndex <= 0xffff);
+                                    if (meshExtraWeightIndex > 0xffff)
+                                        MdlError("VG mesh %d in LOD %d exceeds the 16-bit extra-weight index; split the mesh\n", meshIdx, lodIdx);
                                     R5_EncodeExtendedWeights(b, weights, (uint16_t)meshExtraWeightIndex,
                                         hwVert.weights, hwVert.bones);
                                 }
@@ -2965,6 +2975,11 @@ void WriteRMDLFiles(studiohdr_t* model, ModelCompileBuffers& buffers, const char
                 physcollision->CollideGetMassCenter(pCollide, &sd.massCenter);
                 physcollision->CollideGetAABB(&sd.aabbMins, &sd.aabbMaxs,
                     pCollide, vec3_origin, vec3_angle);
+                // Source collision API returns model coordinates. Native Apex
+                // relocatable PHY stores the cyclic ZXY basis instead.
+                sd.aabbMins = Vector(sd.aabbMins.z, sd.aabbMins.x, sd.aabbMins.y);
+                sd.aabbMaxs = Vector(sd.aabbMaxs.z, sd.aabbMaxs.x, sd.aabbMaxs.y);
+                sd.massCenter = Vector(sd.massCenter.z, sd.massCenter.x, sd.massCenter.y);
 
                 // Extract convex pieces.
                 const int kMaxConvexes = 4096;
@@ -3006,8 +3021,10 @@ void WriteRMDLFiles(studiohdr_t* model, ModelCompileBuffers& buffers, const char
                     ConvexData cd;
 
                     // --- Vertices ---
-                    for (int vi = 0; vi < poly->iVertexCount; vi++)
-                        cd.verts.push_back(poly->pVertices[vi]);
+                    for (int vi = 0; vi < poly->iVertexCount; vi++) {
+                        const Vector& p = poly->pVertices[vi];
+                        cd.verts.push_back(Vector(p.z, p.x, p.y));
+                    }
 
                     // --- Faces (polygon vertex indices from line refs) ---
                     for (int fi = 0; fi < poly->iPolygonCount; fi++)
@@ -3132,26 +3149,29 @@ void WriteRMDLFiles(studiohdr_t* model, ModelCompileBuffers& buffers, const char
                 *reinterpret_cast<int32_t*>(sp + 8) = (int)sd.convexes.size();
                 // +16: scale = 1.0f
                 *reinterpret_cast<float*>(sp + 16)  = 1.0f;
-                // +32: volume center (geometric center of AABB)
-                float vc[3] = {
-                    (sd.aabbMins.x + sd.aabbMaxs.x) * 0.5f,
-                    (sd.aabbMins.y + sd.aabbMaxs.y) * 0.5f,
-                    (sd.aabbMins.z + sd.aabbMaxs.z) * 0.5f
-                };
+                r5physics::Moments moments;
+                for (const auto& convex : sd.convexes) {
+                    r5physics::Moments piece;
+                    for (const auto& face : convex.faces) {
+                        for (size_t fi=1; fi+1<face.size(); ++fi) {
+                            const Vector& a=convex.verts[face[0]];
+                            const Vector& b=convex.verts[face[fi]];
+                            const Vector& c=convex.verts[face[fi+1]];
+                            piece.Triangle({a.x,a.y,a.z},{b.x,b.y,b.z},{c.x,c.y,c.z});
+                        }
+                    }
+                    moments.Convex(piece);
+                }
+                r5physics::Tensor inertia;
+                if (!moments.UnitInertia({sd.massCenter.x,sd.massCenter.y,sd.massCenter.z}, inertia))
+                    MdlError("Invalid Apex physics mass properties for '%s' solid %d\n", modelPath, si);
+                // +32: center of volume; +96 retains the authored mass override.
+                float vc[3] = {static_cast<float>(moments.first[0]/moments.volume),
+                    static_cast<float>(moments.first[1]/moments.volume),
+                    static_cast<float>(moments.first[2]/moments.volume)};
                 memcpy(sp + 32, vc, 12);
-                // +48: approximate inertia tensor (diagonal, box approx)
-                float dx = sd.aabbMaxs.x - sd.aabbMins.x;
-                float dy = sd.aabbMaxs.y - sd.aabbMins.y;
-                float dz = sd.aabbMaxs.z - sd.aabbMins.z;
-                float vf = (sd.volume > 0) ? sd.volume : (dx * dy * dz);
-                float c12 = vf / 12.0f;
-                float Ixx = c12 * (dy*dy + dz*dz);
-                float Iyy = c12 * (dx*dx + dz*dz);
-                float Izz = c12 * (dx*dx + dy*dy);
-                *reinterpret_cast<float*>(sp + 48) = Ixx;
-                *reinterpret_cast<float*>(sp + 64) = Iyy;
-                *reinterpret_cast<float*>(sp + 80) = Izz;
-                // off-diagonal = 0 (already zeroed)
+                // Native inertia is per unit mass, not multiplied by volume.
+                r5physics::WriteInertia(sp, inertia);
 
                 // +96: center of mass
                 *reinterpret_cast<float*>(sp + 96)  = sd.massCenter.x;
