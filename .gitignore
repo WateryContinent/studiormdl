@@ -1,9 +1,20 @@
-/.vs
-/bin
-/build
-/references
+/.vs/
+
+# Visual Studio output, import libraries and release ZIPs
+/bin/
+/build/
+/src/lib/
+/src/**/build/
+/src/studiomdl/bin/
+/src/appframework/Debug/
+/src/appframework/Release/
+/src/datamodel/Debug/
 build_output.txt
-/src/studiomdl/build
+
+# Local model compiler output
+/compiled/
+/models/
+
+/MEMORY/
+/references
 *.py
-/src/lib
-/src/studiomdl/bin
