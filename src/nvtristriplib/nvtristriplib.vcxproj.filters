@@ -1,6 +1,6 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
-  <ItemGroup >
+  <ItemGroup>
     <Filter Include="Header Files">
       <UniqueIdentifier>{922C6F41-C460-59B1-3A59-D4FA6DDC9C37}</UniqueIdentifier>
     </Filter>
@@ -11,8 +11,10 @@
       <UniqueIdentifier>{308191AE-A754-30DF-D5BD-5928E19D585F}</UniqueIdentifier>
     </Filter>
   </ItemGroup>
-  <ItemGroup  />
-  <ItemGroup >
+  <ItemGroup>
+    <ClCompile Include="..\common\debug_lib_check.cpp" />
+  </ItemGroup>
+  <ItemGroup>
     <ClInclude Include="nvtristrip.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -23,10 +25,7 @@
       <Filter>Header Files</Filter>
     </ClInclude>
   </ItemGroup>
-  <ItemGroup >
-    <ClCompile Include="..\..\common\debug_lib_check.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
+  <ItemGroup>
     <ClCompile Include="nvtristrip.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -34,9 +33,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>
-  <ItemGroup  />
-  <ItemGroup  />
-  <ItemGroup >
+  <ItemGroup />
+  <ItemGroup />
+  <ItemGroup>
     <None Include="_vpc_\manifest_nvtristriplib\win32\manifest.txt">
       <Filter>VPC Scripts</Filter>
     </None>

@@ -27,7 +27,7 @@
     <ConfigurationType>StaticLibrary</ConfigurationType>
     <CharacterSet>MultiByte</CharacterSet>
     <TargetName>tier3</TargetName>
-    <PlatformToolset>v143</PlatformToolset>
+    <PlatformToolset>v145</PlatformToolset>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <ImportGroup Label="ExtensionSettings" />
@@ -42,22 +42,29 @@
     <_ProjectFileVersion>10.0.30319.1</_ProjectFileVersion>
     <OutDir Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">$(SolutionDir)src\lib\public\</OutDir>
     <IntDir Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">$(SolutionDir)build\tier3\Debug\int\</IntDir>
-    
     <PreBuildEventUseInBuild Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">false</PreBuildEventUseInBuild>
     <PreLinkEventUseInBuild Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">false</PreLinkEventUseInBuild>
     <PostBuildEventUseInBuild Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">false</PostBuildEventUseInBuild>
     <OutDir Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">$(SolutionDir)src\lib\public\</OutDir>
     <IntDir Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">$(SolutionDir)build\tier3\Release\int\</IntDir>
-    
     <PreBuildEventUseInBuild Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">false</PreBuildEventUseInBuild>
     <PreLinkEventUseInBuild Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">false</PreLinkEventUseInBuild>
     <PostBuildEventUseInBuild Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">false</PostBuildEventUseInBuild>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
-    <PreBuildEvent >
-      <Command>if EXIST $(SolutionDir)src\lib\public\$(TargetName).lib ( for /f &quot;delims=&quot; %%A in (&apos;attrib &quot;$(SolutionDir)src\lib\public\$(TargetName).lib&quot;&apos;) do set valveTmpIsReadOnly=&quot;%%A&quot;&#x0D;&#x0A;) else ( mkdir ..\lib\public\. )&#x0D;&#x0A;set valveTmpIsReadOnlyLetter=%valveTmpIsReadOnly:~6,1%&#x0D;&#x0A;if &quot;%valveTmpIsReadOnlyLetter%&quot;==&quot;R&quot; (&#x0D;&#x0A;    attrib -r $(SolutionDir)src\lib\public\$(TargetName).lib&#x0D;&#x0A;    ..\devtools\bin\gnu\touch.exe -d &quot;1999-01-01&quot; $(SolutionDir)src\lib\public\$(TargetName).lib&#x0D;&#x0A;    attrib +r $(SolutionDir)src\lib\public\$(TargetName).lib&#x0D;&#x0A;)&#x0D;&#x0A;..\devtools\bin\vpc.exe -crc2 &quot;tier3.vcxproj&quot;&#x0D;&#x0A;</Command>
+    <PreBuildEvent>
+      <Command>if EXIST $(SolutionDir)src\lib\public\$(TargetName).lib ( for /f "delims=" %%A in ('attrib "$(SolutionDir)src\lib\public\$(TargetName).lib"') do set valveTmpIsReadOnly="%%A"
+) else ( mkdir ..\lib\public\. )
+set valveTmpIsReadOnlyLetter=%valveTmpIsReadOnly:~6,1%
+if "%valveTmpIsReadOnlyLetter%"=="R" (
+    attrib -r $(SolutionDir)src\lib\public\$(TargetName).lib
+    ..\devtools\bin\gnu\touch.exe -d "1999-01-01" $(SolutionDir)src\lib\public\$(TargetName).lib
+    attrib +r $(SolutionDir)src\lib\public\$(TargetName).lib
+)
+..\devtools\bin\vpc.exe -crc2 "tier3.vcxproj"
+</Command>
     </PreBuildEvent>
-    <ClCompile >
+    <ClCompile>
       <Optimization>Disabled</Optimization>
       <AdditionalIncludeDirectories>..\common;..\public;..\public\tier0;..\public\tier1</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>VPC;CSTRIKE_REL_BUILD=1;RAD_TELEMETRY_DISABLED;_HAS_ITERATOR_DEBUGGING=0;WIN32;_WIN32;_DEBUG;DEBUG;_LIB;_CRT_SECURE_NO_DEPRECATE;_CRT_NONSTDC_NO_DEPRECATE;_ALLOW_RUNTIME_LIBRARY_MISMATCH;_ALLOW_ITERATOR_DEBUG_LEVEL_MISMATCH;_ALLOW_MSC_VER_MISMATCH;%(PreprocessorDefinitions);COMPILER_MSVC32;COMPILER_MSVC32;COMPILER_MSVC;_DLL_EXT=.dll;LIBNAME=tier3;AVI_VIDEO;WMV_VIDEO;CSTRIKE15;_DLL_EXT=.dll;_DLL_PREFIX=;_EXTERNAL_DLL_EXT=.dll;PROJECTDIR=C:\Users\Benny\Desktop\R5R\tools\studiormdl\src\tier3;VPCGAME=valve;VPCGAMECAPS=VALVE</PreprocessorDefinitions>
@@ -89,30 +96,39 @@
       <BrowseInformationFile>$(IntDir)/</BrowseInformationFile>
       <ErrorReporting>Prompt</ErrorReporting>
     </ClCompile>
-    <PreLinkEvent >
+    <PreLinkEvent>
       <Command>call ..\vpc_scripts\valve_p4_edit.cmd $(SolutionDir)src\lib\public\$(TargetName).lib ..</Command>
     </PreLinkEvent>
-    <Lib >
+    <Lib>
       <UseUnicodeResponseFiles>false</UseUnicodeResponseFiles>
       <OutputFile>$(SolutionDir)src\lib\public\tier3.lib</OutputFile>
       <SuppressStartupBanner>true</SuppressStartupBanner>
       <AdditionalOptions> /ignore:4221</AdditionalOptions>
     </Lib>
-    <Xdcmake >
+    <Xdcmake>
       <SuppressStartupBanner>true</SuppressStartupBanner>
     </Xdcmake>
-    <Bscmake >
+    <Bscmake>
       <SuppressStartupBanner>true</SuppressStartupBanner>
       <OutputFile>$(OutDir)/tier3.bsc</OutputFile>
     </Bscmake>
-    <PostBuildEvent  />
-    <CustomBuildStep  />
+    <PostBuildEvent />
+    <CustomBuildStep />
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
-    <PreBuildEvent >
-      <Command>if EXIST $(SolutionDir)src\lib\public\$(TargetName).lib ( for /f &quot;delims=&quot; %%A in (&apos;attrib &quot;$(SolutionDir)src\lib\public\$(TargetName).lib&quot;&apos;) do set valveTmpIsReadOnly=&quot;%%A&quot;&#x0D;&#x0A;) else ( mkdir ..\lib\public\. )&#x0D;&#x0A;set valveTmpIsReadOnlyLetter=%valveTmpIsReadOnly:~6,1%&#x0D;&#x0A;if &quot;%valveTmpIsReadOnlyLetter%&quot;==&quot;R&quot; (&#x0D;&#x0A;    attrib -r $(SolutionDir)src\lib\public\$(TargetName).lib&#x0D;&#x0A;    ..\devtools\bin\gnu\touch.exe -d &quot;1999-01-01&quot; $(SolutionDir)src\lib\public\$(TargetName).lib&#x0D;&#x0A;    attrib +r $(SolutionDir)src\lib\public\$(TargetName).lib&#x0D;&#x0A;)&#x0D;&#x0A;..\devtools\bin\vpc.exe -crc2 &quot;tier3.vcxproj&quot;&#x0D;&#x0A;</Command>
+    <PreBuildEvent>
+      <Command>if EXIST $(SolutionDir)src\lib\public\$(TargetName).lib ( for /f "delims=" %%A in ('attrib "$(SolutionDir)src\lib\public\$(TargetName).lib"') do set valveTmpIsReadOnly="%%A"
+) else ( mkdir ..\lib\public\. )
+set valveTmpIsReadOnlyLetter=%valveTmpIsReadOnly:~6,1%
+if "%valveTmpIsReadOnlyLetter%"=="R" (
+    attrib -r $(SolutionDir)src\lib\public\$(TargetName).lib
+    ..\devtools\bin\gnu\touch.exe -d "1999-01-01" $(SolutionDir)src\lib\public\$(TargetName).lib
+    attrib +r $(SolutionDir)src\lib\public\$(TargetName).lib
+)
+..\devtools\bin\vpc.exe -crc2 "tier3.vcxproj"
+</Command>
     </PreBuildEvent>
-    <ClCompile >
+    <ClCompile>
       <AdditionalOptions>/MP /d2Zi+</AdditionalOptions>
       <Optimization>MaxSpeed</Optimization>
       <InlineFunctionExpansion>AnySuitable</InlineFunctionExpansion>
@@ -147,24 +163,24 @@
       <BrowseInformationFile>$(IntDir)/</BrowseInformationFile>
       <ErrorReporting>Prompt</ErrorReporting>
     </ClCompile>
-    <PreLinkEvent >
+    <PreLinkEvent>
       <Command>call ..\vpc_scripts\valve_p4_edit.cmd $(SolutionDir)src\lib\public\$(TargetName).lib ..</Command>
     </PreLinkEvent>
-    <Lib >
+    <Lib>
       <UseUnicodeResponseFiles>false</UseUnicodeResponseFiles>
       <OutputFile>$(SolutionDir)src\lib\public\tier3.lib</OutputFile>
       <SuppressStartupBanner>true</SuppressStartupBanner>
       <AdditionalOptions> /ignore:4221</AdditionalOptions>
     </Lib>
-    <Xdcmake >
+    <Xdcmake>
       <SuppressStartupBanner>true</SuppressStartupBanner>
     </Xdcmake>
-    <Bscmake >
+    <Bscmake>
       <SuppressStartupBanner>true</SuppressStartupBanner>
       <OutputFile>$(OutDir)/tier3.bsc</OutputFile>
     </Bscmake>
-    <PostBuildEvent  />
-    <CustomBuildStep  />
+    <PostBuildEvent />
+    <CustomBuildStep />
   </ItemDefinitionGroup>
   <ItemGroup />
   <ItemGroup>

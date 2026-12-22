@@ -76,6 +76,7 @@
 #include "tier1/fmtstr.h"
 
 #include "rmdl_write.h"  // SetRuiMeshFile
+#include "rmdl_report.h"
 
 bool g_parseable_completion_output = false;
 bool g_collapse_bones_message = false;
@@ -11723,11 +11724,16 @@ bool HandleMdlReport( int &returnValue )
 	}
 }
 
-void UsageAndExit()
+void UsageAndExit( const char *pszInputType = ".qc" )
 {
+	printf(
+		"studiormdl - Apex Legends Model Compiler\n"
+		"Created by WateryContinent02 - Copyright (c) 2026\n"
+		"\n"
+	);
+
 	MdlError(
-		"studiormdl — Apex Legends (R5Reloaded) model compiler\n"
-		"  Based on Valve's studiomdl with RMDL v10 output extension.\n"
+		"No input %s file specified\n"
 		"\n"
 		"Usage:\n"
 		"  studiormdl [options] <file.qc>\n"
@@ -11776,10 +11782,63 @@ void UsageAndExit()
 		"  -preview             Build preview (lower quality, faster)\n"
 		"  -t <tex>             Override default texture name\n"
 		"  -vsi                 Generate stripping information .vsi file\n"
-		"  -stripmodel          Strip extra LOD data from a compiled .mdl\n"
+		"  -stripmodel          Strip extra LOD data from a compiled .rmdl or .mdl\n"
 		"  -stripvhv            Strip hardware verts to match stripped model\n"
-		"  -mdlreport <mdl>     Report perf info for an existing .mdl\n"
+		"  -rmdlreport <rmdl>   Report version, season and perf info for an .rmdl\n"
+		"  -mdlreport <mdl>     Report perf info for an existing .mdl\n",
+		pszInputType
 	);
+}
+
+static bool IsRMDLPath( const char *pPath )
+{
+	const char *pExt = pPath ? Q_GetFileExtension( pPath ) : NULL;
+	return pExt && !Q_stricmp( pExt, "rmdl" );
+}
+
+// Commands that take a compiled .rmdl instead of a .qc. They only read the
+// model itself, so they run before anything else is loaded.
+bool HandleRMDLCommands( int &returnValue )
+{
+	const char *pReport = CommandLine()->ParmValue( "-rmdlreport", (const char*)NULL );
+	if ( !pReport )
+	{
+		if ( CommandLine()->FindParm( "-rmdlreport" ) )
+			UsageAndExit( ".rmdl" );
+
+		const char *pMdlReport = CommandLine()->ParmValue( "-mdlreport", (const char*)NULL );
+		if ( IsRMDLPath( pMdlReport ) )
+			pReport = pMdlReport;
+	}
+	if ( pReport )
+	{
+		returnValue = R5_ReportRMDL( pReport );
+		return true;
+	}
+
+	const char *pModel = NULL;
+	for ( int i = 1; i < CommandLine()->ParmCount() && !pModel; ++i )
+	{
+		const char *pParm = CommandLine()->GetParm( i );
+		if ( pParm[0] != '-' && IsRMDLPath( pParm ) )
+			pModel = pParm;
+	}
+	if ( !pModel )
+		return false;
+
+	if ( CommandLine()->FindParm( "-stripmodel" ) )
+	{
+		returnValue = R5_StripRMDL( pModel );
+		return true;
+	}
+	if ( CommandLine()->FindParm( "-vsi" ) || CommandLine()->FindParm( "-stripvhv" ) )
+	{
+		printf( "ERROR: -vsi and -stripvhv are for the .vhv lighting files of Source maps, Apex Legends doesn't have those.\n"
+			"       Use -stripmodel to strip the LODs of an .rmdl.\n" );
+		returnValue = 1;
+		return true;
+	}
+	return false;
 }
 
 #ifndef _DEBUG
@@ -11878,6 +11937,11 @@ bool CStudioMDLApp::Create()
 	}
 
 	int nReturnValue;
+	if ( HandleRMDLCommands( nReturnValue ) )
+	{
+		fflush( stdout );
+		exit( nReturnValue );
+	}
 	if ( HandlePrintSurfaceProps( nReturnValue ) )
 		return false;
 
@@ -12032,6 +12096,13 @@ bool CStudioMDLApp::ParseArguments()
 	// Prefer an explicit .qc path; also support the extensionless QC form when
 	// the corresponding file exists. Option values are never selected unless
 	// they themselves resolve to a QC file.
+	// -stripmodel, -stripvhv and -vsi work on an already compiled model, so they
+	// also take a .mdl (or .vhv) path. -mdlreport carries its own filename.
+	const bool bStripVhv = CommandLine()->FindParm( "-stripvhv" ) != 0;
+	const bool bStripModel = CommandLine()->FindParm( "-stripmodel" ) != 0;
+	const bool bAcceptMdl = bStripVhv || bStripModel || CommandLine()->FindParm( "-vsi" ) != 0;
+	const bool bMdlReport = CommandLine()->FindParm( "-mdlreport" ) != 0;
+
 	for ( int argIndex = 1; argIndex < argc; ++argIndex )
 	{
 		const char *candidate = CommandLine()->GetParm( argIndex );
@@ -12040,6 +12111,13 @@ bool CStudioMDLApp::ParseArguments()
 
 		const char *extension = Q_GetFileExtension( candidate );
 		if ( extension && !Q_stricmp( extension, "qc" ) )
+		{
+			sourceArgIndex = argIndex;
+			break;
+		}
+
+		if ( extension && ( ( bAcceptMdl && !Q_stricmp( extension, "mdl" ) ) ||
+							( bStripVhv && !Q_stricmp( extension, "vhv" ) ) ) )
 		{
 			sourceArgIndex = argIndex;
 			break;
@@ -12058,9 +12136,15 @@ bool CStudioMDLApp::ParseArguments()
 		}
 	}
 
-	if ( sourceArgIndex < 0 )
+	if ( bMdlReport && !CommandLine()->ParmValue( "-mdlreport", (const char*)NULL ) )
 	{
-		UsageAndExit();
+		UsageAndExit( ".mdl" );
+		return false;
+	}
+
+	if ( sourceArgIndex < 0 && !bMdlReport )
+	{
+		UsageAndExit( bAcceptMdl ? ".mdl" : ".qc" );
 		return false;
 	}
 
@@ -12308,7 +12392,7 @@ bool CStudioMDLApp::ParseArguments()
 
 	if ( GetFileAttributesA( pQCPath ) == INVALID_FILE_ATTRIBUTES )
 	{
-		fprintf( stderr, "ERROR: QC file not found: '%s'\n", pQCPath );
+		fprintf( stderr, "ERROR: Input file not found: '%s'\n", pQCPath );
 		return false;
 	}
 
@@ -12861,7 +12945,7 @@ int CStudioMDLApp::Main_StripModel()
 		return 1;
 	}
 
-	Q_FileBase( g_path, g_path, sizeof( g_path ) );
+	Q_StripExtension( g_path, g_path, sizeof( g_path ) );
 	char *pExt = g_path + strlen( g_path );
 	*pExt = 0;
 

@@ -250,6 +250,7 @@ dir /B &quot;%OUT%&quot;</Command>
     <ClInclude Include="compile_buffers.h" />
     <ClInclude Include="rui_parse.h" />
     <ClInclude Include="rmdl_bvh.h" />
+    <ClInclude Include="rmdl_report.h" />
     <ClInclude Include="..\public\alignedarray.h" />
     <ClInclude Include="..\public\basehandle.h" />
     <ClInclude Include="..\public\tier0\basetypes.h" />
@@ -346,6 +347,9 @@ dir /B &quot;%OUT%&quot;</Command>
     <ClCompile Include="write.cpp" />
     <ClCompile Include="rmdl_write.cpp" />
     <ClCompile Include="rmdl_bvh.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="rmdl_report.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="rui_parse.cpp" />
