@@ -10,6 +10,7 @@ struct CollisionCompileData
 	// The collision compiler owns the solids for the lifetime of this compile.
 	CUtlVector<CPhysCollide *> solids;
 	CUtlBuffer keyValues;
+	bool massCenterForced = false;	// $masscenter was used
 };
 
 // Working data owned by a single compile. The optimizer and LOD passes use

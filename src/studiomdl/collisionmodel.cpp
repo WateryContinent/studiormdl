@@ -2765,6 +2765,8 @@ void CollisionModel_Build( CollisionCompileData &collision )
 		printf("Collision model volume %.2f in^3\n", volume );
 	}
 
+	collision.massCenterForced = g_JointedModel.m_isMassCenterForced;
+
 	CUtlBuffer text( 0, 0, CUtlBuffer::TEXT_BUFFER );
 	// write out the properties of each solid
 	int solidIndex = 0;

@@ -2963,7 +2963,6 @@ void WriteRMDLFiles(studiohdr_t* model, ModelCompileBuffers& buffers, const char
                 std::vector<ConvexData> convexes;
                 Vector aabbMins, aabbMaxs;
                 Vector massCenter;
-                float  volume;
             };
             std::vector<SolidData> solids;
 
@@ -2974,14 +2973,13 @@ void WriteRMDLFiles(studiohdr_t* model, ModelCompileBuffers& buffers, const char
                     continue;
 
                 SolidData sd;
-                sd.volume = physcollision->CollideVolume(pCollide);
-                physcollision->CollideGetMassCenter(pCollide, &sd.massCenter);
-                physcollision->CollideGetAABB(&sd.aabbMins, &sd.aabbMaxs,
-                    pCollide, vec3_origin, vec3_angle);
+                // The bounds and the mass center only cover the convex pieces that are
+                // written, so they are filled in below. The collide also has the skipped ones.
+                sd.aabbMins = Vector(FLT_MAX, FLT_MAX, FLT_MAX);
+                sd.aabbMaxs = Vector(-FLT_MAX, -FLT_MAX, -FLT_MAX);
                 // Source collision API returns model coordinates. Native Apex
                 // relocatable PHY stores the cyclic ZXY basis instead.
-                sd.aabbMins = Vector(sd.aabbMins.z, sd.aabbMins.x, sd.aabbMins.y);
-                sd.aabbMaxs = Vector(sd.aabbMaxs.z, sd.aabbMaxs.x, sd.aabbMaxs.y);
+                physcollision->CollideGetMassCenter(pCollide, &sd.massCenter);
                 sd.massCenter = Vector(sd.massCenter.z, sd.massCenter.x, sd.massCenter.y);
 
                 // Extract convex pieces.
@@ -3114,6 +3112,12 @@ void WriteRMDLFiles(studiohdr_t* model, ModelCompileBuffers& buffers, const char
                         cd.inradius = (std::min)(cd.inradius, static_cast<float>(distance));
                     }
 
+                    for (const Vector& v : cd.verts)
+                    {
+                        VectorMin(v, sd.aabbMins, sd.aabbMins);
+                        VectorMax(v, sd.aabbMaxs, sd.aabbMaxs);
+                    }
+
                     poly->Release();
                     sd.convexes.push_back(std::move(cd));
                 }
@@ -3181,16 +3185,19 @@ void WriteRMDLFiles(studiohdr_t* model, ModelCompileBuffers& buffers, const char
                 r5physics::Moments moments;
                 for (const auto& convex : sd.convexes)
                     moments.Convex(convex.moments);
+                // +32: center of volume; +96 is the same unless $masscenter overrides it.
+                float vc[3] = {0, 0, 0};
+                if (moments.volume > 0)
+                    for (int i = 0; i < 3; i++)
+                        vc[i] = static_cast<float>(moments.first[i]/moments.volume);
+                memcpy(sp + 32, vc, 12);
+                if (!buffers.collision.massCenterForced)
+                    sd.massCenter = Vector(vc[0], vc[1], vc[2]);
                 // Apex stores the inertia around the origin of the model, not around the mass center.
                 r5physics::Tensor inertia, massCenterInertia;
                 if (!moments.UnitInertia({sd.massCenter.x,sd.massCenter.y,sd.massCenter.z}, massCenterInertia) ||
                     !moments.UnitInertia({0,0,0}, inertia))
                     MdlError("Invalid Apex physics mass properties for '%s' solid %d\n", modelPath, si);
-                // +32: center of volume; +96 retains the authored mass override.
-                float vc[3] = {static_cast<float>(moments.first[0]/moments.volume),
-                    static_cast<float>(moments.first[1]/moments.volume),
-                    static_cast<float>(moments.first[2]/moments.volume)};
-                memcpy(sp + 32, vc, 12);
                 // Native inertia is per unit mass, not multiplied by volume.
                 r5physics::WriteInertia(sp, inertia);
 
