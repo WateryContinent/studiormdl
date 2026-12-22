@@ -31,7 +31,7 @@ jobs:
             'build/studiorender/Release/studiorender.dll'
             'build/mdllib/Release/mdllib.dll'
             'build/shaderapiempty/Release/shaderapiempty.dll'
-            'src/prebuilt/vphysics.dll'
+            'build/vphysics/Release/vphysics.dll'
             'rmdl_dump_rui.py'
             'LICENSE'
           )

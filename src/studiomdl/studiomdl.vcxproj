@@ -193,7 +193,6 @@
     <PostBuildEvent>
       <Command>set &quot;ROOT=$(ProjectDir)..\..&quot;
 set &quot;OUT=%ROOT%\bin&quot;
-set &quot;PREBUILT=%ROOT%\src\prebuilt&quot;
 echo Collecting build output to: %OUT%
 if not exist &quot;%OUT%&quot; mkdir &quot;%OUT%&quot;
 copy /Y &quot;$(TargetPath)&quot; &quot;%OUT%\&quot; || exit /b 1
@@ -204,11 +203,7 @@ copy /Y &quot;%ROOT%\build\materialsystem\$(Configuration)\materialsystem.dll&qu
 copy /Y &quot;%ROOT%\build\studiorender\$(Configuration)\studiorender.dll&quot; &quot;%OUT%\&quot; || exit /b 1
 copy /Y &quot;%ROOT%\build\mdllib\$(Configuration)\mdllib.dll&quot; &quot;%OUT%\&quot; || exit /b 1
 copy /Y &quot;%ROOT%\build\shaderapiempty\$(Configuration)\shaderapiempty.dll&quot; &quot;%OUT%\&quot; || exit /b 1
-if exist &quot;%PREBUILT%\vphysics.dll&quot; (
-  copy /Y &quot;%PREBUILT%\vphysics.dll&quot; &quot;%OUT%\&quot; || exit /b 1
-) else (
-  echo WARNING: src\prebuilt\vphysics.dll not found - physics collision will not work.
-)
+copy /Y &quot;%ROOT%\build\vphysics\$(Configuration)\vphysics.dll&quot; &quot;%OUT%\&quot; || exit /b 1
 echo Done! Files in %OUT%:
 dir /B &quot;%OUT%&quot;</Command>
     </PostBuildEvent>

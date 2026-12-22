@@ -33,14 +33,15 @@ struct Moments {
             for (int j=0; j<3; ++j) second[i][j] += sign*m.second[i][j];
         }
     }
-    bool UnitInertia(const Point& massCenter, Tensor& inertia) const {
+    // Inertia for a mass of 1 around the given point
+    bool UnitInertia(const Point& center, Tensor& inertia) const {
         if (!(volume > 1e-10) || !std::isfinite(volume)) return false;
         Tensor covariance{};
         double trace = 0;
         for (int i=0; i<3; ++i) {
             for (int j=0; j<3; ++j)
-                covariance[i][j] = second[i][j]/volume - massCenter[i]*first[j]/volume -
-                    massCenter[j]*first[i]/volume + massCenter[i]*massCenter[j];
+                covariance[i][j] = second[i][j]/volume - center[i]*first[j]/volume -
+                    center[j]*first[i]/volume + center[i]*center[j];
             trace += covariance[i][i];
         }
         for (int i=0; i<3; ++i) for (int j=0; j<3; ++j) {
@@ -54,6 +55,25 @@ struct Moments {
         return inertia[0][0] > 0 && minor > 0 && determinant > 0;
     }
 };
+
+// Normal of a polygon, its length is twice the area
+template <typename VertexArray, typename Loop>
+Point PolygonNormal(const VertexArray& verts, const Loop& loop) {
+    Point normal{};
+    const auto& a = verts[loop[0]];
+    for (size_t i=2; i<loop.size(); ++i) {
+        const auto& b = verts[loop[i-1]];
+        const auto& c = verts[loop[i]];
+        const Point e0 = {double(b[0])-a[0], double(b[1])-a[1], double(b[2])-a[2]};
+        const Point e1 = {double(c[0])-a[0], double(c[1])-a[1], double(c[2])-a[2]};
+        normal[0] += e0[1]*e1[2]-e0[2]*e1[1];
+        normal[1] += e0[2]*e1[0]-e0[0]*e1[2];
+        normal[2] += e0[0]*e1[1]-e0[1]*e1[0];
+    }
+    return normal;
+}
+
+inline double Length(const Point& p) { return std::sqrt(p[0]*p[0]+p[1]*p[1]+p[2]*p[2]); }
 
 inline void WriteInertia(unsigned char* solid, const Tensor& inertia) {
     // Three float3 rows with16-byte stride. Diagonal is +48,+68,+88.

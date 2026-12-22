@@ -2935,10 +2935,12 @@ void WriteRMDLFiles(studiohdr_t* model, ModelCompileBuffers& buffers, const char
     //   [key-value text]       Source-style physics properties
     //
     // Blob layout (all offsets relative to blob start):
-    //   BlobHeader (32 B)  â†’  Solid[] (144 B each)  â†’  Convex[] (64 B each)
-    //   â†’  vertex data (float[3] per vert)
-    //   â†’  face data   (32 B per face, byte vertex indices, 0xFF pad)
-    //   â†’  edge data   (4 B per edge: u8 v0, u8 v1, u8 faceA, u8 faceB)
+    //   BlobHeader (32 B), Solid[] (144 B each), then for every solid:
+    //     Convex[] (64 B each), then for every convex:
+    //       vertex data (float[3] per vert)
+    //       face data   (32 B per face, byte vertex indices, 0xFF pad)
+    //       edge data   (4 B per edge: u8 v0, u8 v1, u8 faceA, u8 faceB)
+    //         faceA is the face that goes from v0 to v1, faceB goes from v1 to v0
     //-----------------------------------------------------------------------
     {
         extern IPhysicsCollision *physcollision;
@@ -2953,8 +2955,9 @@ void WriteRMDLFiles(studiohdr_t* model, ModelCompileBuffers& buffers, const char
                 std::vector<std::vector<uint8_t>>         faces;     // per face: vertex indices
                 struct Edge { uint8_t v[4]; };             // {v0,v1,faceA,faceB}
                 std::vector<Edge>                         edges;
-                float center[3];
-                float inradius;
+                r5physics::Moments                        moments;
+                float center[3];                           // center of volume
+                float inradius;                            // from there to the closest face
             };
             struct SolidData {
                 std::vector<ConvexData> convexes;
@@ -3001,19 +3004,22 @@ void WriteRMDLFiles(studiohdr_t* model, ModelCompileBuffers& buffers, const char
                         continue;
                     }
 
-                    // The Apex blob stores vertex and face indices as bytes with
-                    // 0xFF as the padding / "no face" marker, and each face record
-                    // holds at most 32 vertex indices. Anything larger cannot be
-                    // represented, so skip it rather than write corrupt indices.
-                    int maxFaceVerts = 0;
+                    // A face record holds at most 32 vertex indices, larger faces are
+                    // split into several records.
+                    const int kMaxFaceVerts = 32;
+                    int faceCount = 0;
                     for (int fi = 0; fi < poly->iPolygonCount; fi++)
-                        maxFaceVerts = (std::max)(maxFaceVerts, (int)poly->pPolygons[fi].iIndexCount);
-                    if (poly->iVertexCount > 255 || poly->iPolygonCount > 255 || maxFaceVerts > 32)
+                        faceCount += 1 + (std::max)(0, (int)poly->pPolygons[fi].iIndexCount - 3) / (kMaxFaceVerts - 2);
+
+                    // The Apex blob stores vertex and face indices as bytes with
+                    // 0xFF as the padding / "no face" marker. Anything larger cannot
+                    // be represented, so skip it rather than write corrupt indices.
+                    if (poly->iVertexCount > 255 || faceCount > 255)
                     {
                         printf("  [PHY] WARNING: solid %d convex %d is too complex for the Apex format "
-                               "(%d verts, %d faces, %d verts on one face; max 255/255/32), skipping it. "
+                               "(%d verts, %d faces; max 255/255), skipping it. "
                                "Simplify or split the collision mesh.\n",
-                               si, ci, poly->iVertexCount, poly->iPolygonCount, maxFaceVerts);
+                               si, ci, poly->iVertexCount, faceCount);
                         poly->Release();
                         continue;
                     }
@@ -3026,65 +3032,87 @@ void WriteRMDLFiles(studiohdr_t* model, ModelCompileBuffers& buffers, const char
                         cd.verts.push_back(Vector(p.z, p.x, p.y));
                     }
 
-                    // --- Faces (polygon vertex indices from line refs) ---
-                    for (int fi = 0; fi < poly->iPolygonCount; fi++)
-                    {
-                        const Polyhedron_IndexedPolygon_t& pg = poly->pPolygons[fi];
-                        std::vector<uint8_t> faceVerts;
-                        for (int ri = 0; ri < pg.iIndexCount; ri++)
-                        {
-                            const Polyhedron_IndexedLineReference_t& ref =
-                                poly->pIndices[pg.iFirstIndex + ri];
-                            const Polyhedron_IndexedLine_t& line =
-                                poly->pLines[ref.iLineIndex];
-                            faceVerts.push_back(
-                                (uint8_t)line.iPointIndices[ref.iEndPointIndex]);
-                        }
-                        cd.faces.push_back(std::move(faceVerts));
-                    }
-
-                    // --- Edges â†’ {v0, v1, faceA, faceB} ---
-                    // Build edge-to-face map: each line is shared by 2 faces.
-                    std::vector<uint8_t> lineFaceA(poly->iLineCount, 0xFF);
-                    std::vector<uint8_t> lineFaceB(poly->iLineCount, 0xFF);
-                    for (int fi = 0; fi < poly->iPolygonCount; fi++)
-                    {
-                        const Polyhedron_IndexedPolygon_t& pg = poly->pPolygons[fi];
-                        for (int ri = 0; ri < pg.iIndexCount; ri++)
-                        {
-                            unsigned short li =
-                                poly->pIndices[pg.iFirstIndex + ri].iLineIndex;
-                            if (lineFaceA[li] == 0xFF)
-                                lineFaceA[li] = (uint8_t)fi;
-                            else
-                                lineFaceB[li] = (uint8_t)fi;
-                        }
-                    }
+                    // --- Faces and the edges between them ---
+                    cd.edges.resize(poly->iLineCount);
                     for (int li = 0; li < poly->iLineCount; li++)
                     {
-                        ConvexData::Edge e;
-                        e.v[0] = (uint8_t)poly->pLines[li].iPointIndices[0];
-                        e.v[1] = (uint8_t)poly->pLines[li].iPointIndices[1];
-                        e.v[2] = lineFaceA[li];
-                        e.v[3] = lineFaceB[li];
-                        cd.edges.push_back(e);
+                        cd.edges[li].v[0] = (uint8_t)poly->pLines[li].iPointIndices[0];
+                        cd.edges[li].v[1] = (uint8_t)poly->pLines[li].iPointIndices[1];
+                        cd.edges[li].v[2] = cd.edges[li].v[3] = 0xFF;
+                    }
+
+                    std::vector<std::vector<uint8_t>> loops;
+                    double surfaceArea = 0;
+                    for (int fi = 0; fi < poly->iPolygonCount; fi++)
+                    {
+                        const Polyhedron_IndexedPolygon_t& pg = poly->pPolygons[fi];
+                        const Polyhedron_IndexedLineReference_t* refs = &poly->pIndices[pg.iFirstIndex];
+                        const int count = pg.iIndexCount;
+
+                        std::vector<uint8_t> loop;
+                        for (int ri = 0; ri < count; ri++)
+                            loop.push_back(cd.edges[refs[ri].iLineIndex].v[refs[ri].iEndPointIndex]);
+
+                        // refs[ri] ends at loop[ri]
+                        auto setEdgeFace = [&](int ri) {
+                            cd.edges[refs[ri].iLineIndex].v[refs[ri].iEndPointIndex ? 2 : 3] = (uint8_t)cd.faces.size();
+                        };
+
+                        // Split it into a fan around the first vertex if it is too large. Models
+                        // that come with the game don't list the cuts as edges.
+                        for (int first = 1; ; )
+                        {
+                            const int end = (std::min)(first + kMaxFaceVerts - 1, count);
+                            std::vector<uint8_t> face(1, loop[0]);
+                            face.insert(face.end(), loop.begin() + first, loop.begin() + end);
+                            for (int ri = (first == 1) ? 1 : first + 1; ri < end; ri++)
+                                setEdgeFace(ri);
+                            if (end == count)
+                                setEdgeFace(0);
+                            cd.faces.push_back(std::move(face));
+                            if (end == count)
+                                break;
+                            first = end - 1;
+                        }
+
+                        for (int ri = 2; ri < count; ri++)
+                        {
+                            const Vector& a = cd.verts[loop[0]];
+                            const Vector& b = cd.verts[loop[ri-1]];
+                            const Vector& c = cd.verts[loop[ri]];
+                            cd.moments.Triangle({a.x,a.y,a.z}, {b.x,b.y,b.z}, {c.x,c.y,c.z});
+                        }
+                        surfaceArea += r5physics::Length(r5physics::PolygonNormal(cd.verts, loop)) * 0.5;
+                        loops.push_back(std::move(loop));
+                    }
+
+                    if (cd.moments.volume <= surfaceArea * 0.01)
+                    {
+                        printf("  [PHY] WARNING: solid %d convex %d is flat, skipping it. Collision "
+                               "that is thinner than 0.4 inches collapses, make it thicker.\n", si, ci);
+                        poly->Release();
+                        continue;
                     }
 
                     // --- Convex center & inradius ---
-                    Vector cvxMins = cd.verts[0], cvxMaxs = cd.verts[0];
-                    for (size_t vi = 1; vi < cd.verts.size(); vi++) {
-                        VectorMin(cd.verts[vi], cvxMins, cvxMins);
-                        VectorMax(cd.verts[vi], cvxMaxs, cvxMaxs);
+                    r5physics::Point center;
+                    for (int i = 0; i < 3; i++)
+                    {
+                        center[i] = cd.moments.first[i] / cd.moments.volume;
+                        cd.center[i] = static_cast<float>(center[i]);
                     }
-                    cd.center[0] = (cvxMins.x + cvxMaxs.x) * 0.5f;
-                    cd.center[1] = (cvxMins.y + cvxMaxs.y) * 0.5f;
-                    cd.center[2] = (cvxMins.z + cvxMaxs.z) * 0.5f;
-                    float hx = (cvxMaxs.x - cvxMins.x) * 0.5f;
-                    float hy = (cvxMaxs.y - cvxMins.y) * 0.5f;
-                    float hz = (cvxMaxs.z - cvxMins.z) * 0.5f;
-                    cd.inradius = hx;
-                    if (hy < cd.inradius) cd.inradius = hy;
-                    if (hz < cd.inradius) cd.inradius = hz;
+                    cd.inradius = FLT_MAX;
+                    for (const auto& loop : loops)
+                    {
+                        const r5physics::Point normal = r5physics::PolygonNormal(cd.verts, loop);
+                        const double length = r5physics::Length(normal);
+                        if (length <= 0)
+                            continue;
+                        double distance = 0;
+                        for (int i = 0; i < 3; i++)
+                            distance += normal[i] / length * (cd.verts[loop[0]][i] - center[i]);
+                        cd.inradius = (std::min)(cd.inradius, static_cast<float>(distance));
+                    }
 
                     poly->Release();
                     sd.convexes.push_back(std::move(cd));
@@ -3095,7 +3123,7 @@ void WriteRMDLFiles(studiohdr_t* model, ModelCompileBuffers& buffers, const char
 
             // ---------------------------------------------------------------
             // Build the relocatable blob.
-            // Layout: BlobHeader â†’ Solid[] â†’ Convex[] â†’ vertex/face/edge data
+            // Layout: BlobHeader, Solid[], then Convex[] and its data for every solid
             // ---------------------------------------------------------------
             const int BLOB_HDR  = 32;
             const int SOLID_SZ  = 144;
@@ -3107,13 +3135,15 @@ void WriteRMDLFiles(studiohdr_t* model, ModelCompileBuffers& buffers, const char
 
             // Phase 1: calculate offsets for each data block.
             int solidArrayOff  = BLOB_HDR;
-            int convexArrayOff = solidArrayOff + SOLID_SZ * (int)solids.size();
-            int dataOff        = convexArrayOff + CONVEX_SZ * totalConvex;
+            int dataOff        = solidArrayOff + SOLID_SZ * (int)solids.size();
+            std::vector<int> convexArrayOffsets;
 
             // Per-convex data offsets.
             struct ConvexOffsets { int verts, faces, edges; };
             std::vector<ConvexOffsets> cvxOffsets;
             for (auto& s : solids) {
+                convexArrayOffsets.push_back(dataOff);
+                dataOff += CONVEX_SZ * (int)s.convexes.size();
                 for (auto& c : s.convexes) {
                     ConvexOffsets co;
                     co.verts = dataOff;
@@ -3137,33 +3167,24 @@ void WriteRMDLFiles(studiohdr_t* model, ModelCompileBuffers& buffers, const char
 
             // -- Solid entries --
             int cvxIdx = 0;
-            int curConvexOff = convexArrayOff;
             for (int si = 0; si < (int)solids.size(); si++)
             {
                 uint8_t* sp = &blob[solidArrayOff + si * SOLID_SZ];
                 SolidData& sd = solids[si];
 
                 // +0: relptr to convex array
-                *reinterpret_cast<int64_t*>(sp + 0) = curConvexOff;
+                *reinterpret_cast<int64_t*>(sp + 0) = convexArrayOffsets[si];
                 // +8: numConvexes
                 *reinterpret_cast<int32_t*>(sp + 8) = (int)sd.convexes.size();
                 // +16: scale = 1.0f
                 *reinterpret_cast<float*>(sp + 16)  = 1.0f;
                 r5physics::Moments moments;
-                for (const auto& convex : sd.convexes) {
-                    r5physics::Moments piece;
-                    for (const auto& face : convex.faces) {
-                        for (size_t fi=1; fi+1<face.size(); ++fi) {
-                            const Vector& a=convex.verts[face[0]];
-                            const Vector& b=convex.verts[face[fi]];
-                            const Vector& c=convex.verts[face[fi+1]];
-                            piece.Triangle({a.x,a.y,a.z},{b.x,b.y,b.z},{c.x,c.y,c.z});
-                        }
-                    }
-                    moments.Convex(piece);
-                }
-                r5physics::Tensor inertia;
-                if (!moments.UnitInertia({sd.massCenter.x,sd.massCenter.y,sd.massCenter.z}, inertia))
+                for (const auto& convex : sd.convexes)
+                    moments.Convex(convex.moments);
+                // Apex stores the inertia around the origin of the model, not around the mass center.
+                r5physics::Tensor inertia, massCenterInertia;
+                if (!moments.UnitInertia({sd.massCenter.x,sd.massCenter.y,sd.massCenter.z}, massCenterInertia) ||
+                    !moments.UnitInertia({0,0,0}, inertia))
                     MdlError("Invalid Apex physics mass properties for '%s' solid %d\n", modelPath, si);
                 // +32: center of volume; +96 retains the authored mass override.
                 float vc[3] = {static_cast<float>(moments.first[0]/moments.volume),
@@ -3177,7 +3198,12 @@ void WriteRMDLFiles(studiohdr_t* model, ModelCompileBuffers& buffers, const char
                 *reinterpret_cast<float*>(sp + 96)  = sd.massCenter.x;
                 *reinterpret_cast<float*>(sp + 100) = sd.massCenter.y;
                 *reinterpret_cast<float*>(sp + 104) = sd.massCenter.z;
-                // +108: reserved (0)
+                // +108: squared bounding radius around the center of mass, as an integer
+                double radiusSqr = 0;
+                for (const auto& convex : sd.convexes)
+                    for (const Vector& v : convex.verts)
+                        radiusSqr = (std::max)(radiusSqr, (double)v.DistToSqr(sd.massCenter));
+                *reinterpret_cast<int32_t*>(sp + 108) = static_cast<int32_t>((std::min)(radiusSqr, (double)INT_MAX));
                 // +112: AABB mins
                 *reinterpret_cast<float*>(sp + 112) = sd.aabbMins.x;
                 *reinterpret_cast<float*>(sp + 116) = sd.aabbMins.y;
@@ -3187,12 +3213,10 @@ void WriteRMDLFiles(studiohdr_t* model, ModelCompileBuffers& buffers, const char
                 *reinterpret_cast<float*>(sp + 128) = sd.aabbMaxs.y;
                 *reinterpret_cast<float*>(sp + 132) = sd.aabbMaxs.z;
 
-                curConvexOff += CONVEX_SZ * (int)sd.convexes.size();
-
                 // -- Convex entries --
                 for (int ci = 0; ci < (int)sd.convexes.size(); ci++, cvxIdx++)
                 {
-                    int cOff = convexArrayOff + cvxIdx * CONVEX_SZ;
+                    int cOff = convexArrayOffsets[si] + ci * CONVEX_SZ;
                     uint8_t* cp = &blob[cOff];
                     ConvexData& cd = sd.convexes[ci];
                     ConvexOffsets& co = cvxOffsets[cvxIdx];
